@@ -1,0 +1,555 @@
+package com.signatory.contract;
+
+import com.signatory.audit.AuditLogService;
+import com.signatory.common.BusinessException;
+import com.signatory.common.ForbiddenException;
+import com.signatory.common.PageResponse;
+import com.signatory.common.ResourceNotFoundException;
+import com.signatory.counterparty.Counterparty;
+import com.signatory.counterparty.CounterpartyRepository;
+import com.signatory.security.SecurityUtils;
+import com.signatory.security.UserPrincipal;
+import com.signatory.storage.FileStorageService;
+import com.signatory.workspace.UserAccount;
+import com.signatory.workspace.UserAccountRepository;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
+import org.springframework.core.io.Resource;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.JpaSort;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.*;
+
+@Service
+public class ContractService {
+
+    private static final Set<String> TYPES = Set.of(
+            "MSA", "NDA", "SLA", "SOW", "VENDOR_AGREEMENT", "EMPLOYMENT", "LEASE", "PARTNERSHIP", "OTHER"
+    );
+    private static final Set<String> STATUSES = Set.of(
+            "DRAFT", "PENDING_APPROVAL", "APPROVED", "ACTIVE", "EXPIRING_SOON", "EXPIRED", "TERMINATED", "ARCHIVED"
+    );
+    private static final Set<String> RENEWAL_TYPES = Set.of("AUTO_RENEW", "MANUAL", "EVERGREEN", "NONE");
+
+    private static final Map<String, String> SORT_COLUMN_MAP = Map.of(
+            "updatedAt", "c.updated_at",
+            "title", "c.title",
+            "contractValue", "c.contract_value",
+            "expiryDate", "c.expiry_date",
+            "signedDate", "c.signed_date",
+            "renewalDate", "c.renewal_date"
+    );
+
+    private final ContractRepository contractRepository;
+    private final ContractVersionRepository versionRepository;
+    private final CounterpartyRepository counterpartyRepository;
+    private final UserAccountRepository userRepository;
+    private final FileStorageService storageService;
+    private final AuditLogService auditLogService;
+
+    public ContractService(
+            ContractRepository contractRepository,
+            ContractVersionRepository versionRepository,
+            CounterpartyRepository counterpartyRepository,
+            UserAccountRepository userRepository,
+            FileStorageService storageService,
+            AuditLogService auditLogService
+    ) {
+        this.contractRepository = contractRepository;
+        this.versionRepository = versionRepository;
+        this.counterpartyRepository = counterpartyRepository;
+        this.userRepository = userRepository;
+        this.storageService = storageService;
+        this.auditLogService = auditLogService;
+    }
+
+    @Transactional(readOnly = true)
+    public ContractListBundle list(
+            String status,
+            String contractType,
+            UUID counterpartyId,
+            UUID ownerId,
+            boolean includeArchived,
+            boolean missingData,
+            String query,
+            String sortBy,
+            String sortDir,
+            int page,
+            int size
+    ) {
+        UUID companyId = SecurityUtils.currentCompanyId();
+        int safeSize = Math.min(Math.max(size, 1), 100);
+        String sortColumn = SORT_COLUMN_MAP.getOrDefault(sortBy, "c.updated_at");
+        Sort.Direction direction = "asc".equalsIgnoreCase(sortDir) ? Sort.Direction.ASC : Sort.Direction.DESC;
+
+        var pageable = PageRequest.of(Math.max(page, 0), safeSize, JpaSort.unsafe(direction, sortColumn));
+        var pageData = contractRepository.searchContracts(
+                companyId,
+                includeArchived || "ARCHIVED".equals(status),
+                blankToNull(status),
+                blankToNull(contractType),
+                counterpartyId,
+                ownerId,
+                missingData,
+                blankToNull(query),
+                pageable
+        ).map(ContractSummaryDto::from);
+
+        var stats = contractRepository.getRegisterStats(companyId);
+        return new ContractListBundle(
+                new RegisterStatsDto(
+                        stats.getTotalActivePortfolio(),
+                        stats.getActiveCount(),
+                        stats.getPendingApprovalCount(),
+                        stats.getExpiringSoonCount(),
+                        stats.getExpiredCount(),
+                        stats.getDraftCount(),
+                        stats.getArchivedCount(),
+                        stats.getMissingDataCount(),
+                        stats.getLivePortfolioValue()
+                ),
+                PageResponse.from(pageData)
+        );
+    }
+
+    @Transactional(readOnly = true)
+    public ContractDetailDto get(UUID id) {
+        UUID companyId = SecurityUtils.currentCompanyId();
+        Contract c = contractRepository.findByIdAndCompanyId(id, companyId)
+                .orElseThrow(() -> new ResourceNotFoundException("Contract not found."));
+
+        Counterparty counterparty = c.getCounterpartyId() != null
+                ? counterpartyRepository.findByIdAndCompanyId(c.getCounterpartyId(), companyId).orElse(null)
+                : null;
+        UserAccount owner = userRepository.findByIdAndCompanyId(c.getOwnerId(), companyId).orElse(null);
+
+        List<VersionDto> versions = versionRepository.findSummariesByContract(companyId, c.getId())
+                .stream()
+                .map(VersionDto::from)
+                .toList();
+
+        return new ContractDetailDto(
+                c.getId(),
+                c.getContractNumber(),
+                c.getTitle(),
+                c.getCounterpartyId(),
+                counterparty != null ? counterparty.getName() : "Unassigned",
+                c.getOwnerId(),
+                owner != null ? owner.getFullName() : "Unknown",
+                c.getContractType(),
+                c.getStatus(),
+                c.getContractValue(),
+                c.getCurrency(),
+                c.getEffectiveDate(),
+                c.getExpiryDate(),
+                c.getSignedDate(),
+                c.getRenewalType(),
+                c.getRenewalDate(),
+                c.getNoticePeriodDays(),
+                c.getAutoRenewalTermMonths(),
+                c.getDepartment(),
+                c.getSummary(),
+                c.getCurrentVersionId(),
+                c.getCurrentVersionNumber(),
+                c.getArchivedAt(),
+                c.getCreatedAt(),
+                c.getUpdatedAt(),
+                versions
+        );
+    }
+
+    @Transactional
+    public ContractDetailDto create(ContractUpsertRequest req, MultipartFile initialFile) {
+        SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER", "EMPLOYEE");
+        UserPrincipal current = SecurityUtils.currentUser();
+        UUID companyId = current.companyId();
+
+        validateContractRequest(req);
+
+        String contractNumber = req.contractNumber() != null && !req.contractNumber().isBlank()
+                ? req.contractNumber().trim().toUpperCase()
+                : generateContractNumber();
+
+        if (contractRepository.existsByCompanyIdAndContractNumberIgnoreCase(companyId, contractNumber)) {
+            throw new BusinessException("Contract number already exists in your workspace.", HttpStatus.CONFLICT);
+        }
+
+        UUID ownerId = req.ownerId() != null ? req.ownerId() : current.userId();
+        validateCompanyOwner(companyId, ownerId);
+        validateCompanyCounterparty(companyId, req.counterpartyId());
+
+        Contract contract = new Contract();
+        contract.setCompanyId(companyId);
+        contract.setContractNumber(contractNumber);
+        contract.setCreatedBy(current.userId());
+        applyFields(contract, req, ownerId);
+        contractRepository.save(contract);
+
+        if (initialFile != null && !initialFile.isEmpty()) {
+            attachNewVersion(contract, initialFile, "Initial contract document", current.userId());
+        }
+
+        auditLogService.recordCurrent("CONTRACT_CREATED", "CONTRACT", contract.getId(),
+                contract.getContractNumber() + " — " + contract.getTitle(),
+                Map.of("status", contract.getStatus(), "value", contract.getContractValue()));
+
+        return get(contract.getId());
+    }
+
+    @Transactional
+    public ContractDetailDto update(UUID id, ContractUpsertRequest req) {
+        SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER", "EMPLOYEE");
+        UserPrincipal current = SecurityUtils.currentUser();
+        UUID companyId = current.companyId();
+
+        Contract contract = contractRepository.findByIdAndCompanyId(id, companyId)
+                .orElseThrow(() -> new ResourceNotFoundException("Contract not found."));
+
+        if ("EMPLOYEE".equals(current.role()) && !contract.getOwnerId().equals(current.userId()) && !contract.getCreatedBy().equals(current.userId())) {
+            throw new ForbiddenException("Employees can only edit contracts they own or created.");
+        }
+
+        validateContractRequest(req);
+        UUID ownerId = req.ownerId() != null ? req.ownerId() : contract.getOwnerId();
+        validateCompanyOwner(companyId, ownerId);
+        validateCompanyCounterparty(companyId, req.counterpartyId());
+
+        applyFields(contract, req, ownerId);
+        contractRepository.save(contract);
+
+        auditLogService.recordCurrent("CONTRACT_UPDATED", "CONTRACT", contract.getId(),
+                contract.getContractNumber() + " — " + contract.getTitle(),
+                Map.of("status", contract.getStatus(), "value", contract.getContractValue()));
+
+        return get(contract.getId());
+    }
+
+    @Transactional
+    public VersionDto uploadNewVersion(UUID contractId, MultipartFile file, String changeSummary) {
+        SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER", "EMPLOYEE");
+        UserPrincipal current = SecurityUtils.currentUser();
+        Contract contract = contractRepository.findByIdAndCompanyId(contractId, current.companyId())
+                .orElseThrow(() -> new ResourceNotFoundException("Contract not found."));
+
+        if ("EMPLOYEE".equals(current.role()) && !contract.getOwnerId().equals(current.userId()) && !contract.getCreatedBy().equals(current.userId())) {
+            throw new ForbiddenException("Employees can only upload versions for contracts they own or created.");
+        }
+
+        ContractVersion version = attachNewVersion(contract, file, changeSummary, current.userId());
+        auditLogService.recordCurrent("CONTRACT_VERSION_UPLOADED", "CONTRACT", contract.getId(),
+                contract.getContractNumber() + " v" + version.getVersionNumber(),
+                Map.of("versionNumber", version.getVersionNumber(), "fileName", version.getFileName()));
+
+        UserAccount uploader = userRepository.findById(current.userId()).orElse(null);
+        return new VersionDto(
+                version.getId(),
+                version.getContractId(),
+                version.getVersionNumber(),
+                version.getFileName(),
+                version.getMimeType(),
+                version.getFileSizeBytes(),
+                version.getFileChecksumSha256(),
+                version.getChangeSummary(),
+                version.getUploadedBy(),
+                uploader != null ? uploader.getFullName() : current.fullName(),
+                version.getCreatedAt()
+        );
+    }
+
+    @Transactional
+    public void archive(UUID id) {
+        SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER");
+        Contract contract = contractRepository.findByIdAndCompanyId(id, SecurityUtils.currentCompanyId())
+                .orElseThrow(() -> new ResourceNotFoundException("Contract not found."));
+        contract.setArchivedAt(Instant.now());
+        contract.setArchivedBy(SecurityUtils.currentUserId());
+        contract.setStatus("ARCHIVED");
+        contractRepository.save(contract);
+
+        auditLogService.recordCurrent("CONTRACT_ARCHIVED", "CONTRACT", contract.getId(),
+                contract.getContractNumber() + " — " + contract.getTitle(), Map.of());
+    }
+
+    @Transactional
+    public void restore(UUID id) {
+        SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER");
+        Contract contract = contractRepository.findByIdAndCompanyId(id, SecurityUtils.currentCompanyId())
+                .orElseThrow(() -> new ResourceNotFoundException("Contract not found."));
+        contract.setArchivedAt(null);
+        contract.setArchivedBy(null);
+        contract.setStatus("DRAFT");
+        contractRepository.save(contract);
+
+        auditLogService.recordCurrent("CONTRACT_RESTORED", "CONTRACT", contract.getId(),
+                contract.getContractNumber() + " — " + contract.getTitle(), Map.of());
+    }
+
+    @Transactional(readOnly = true)
+    public List<VersionDto> listVersions(UUID contractId) {
+        UUID companyId = SecurityUtils.currentCompanyId();
+        contractRepository.findByIdAndCompanyId(contractId, companyId)
+                .orElseThrow(() -> new ResourceNotFoundException("Contract not found."));
+        return versionRepository.findSummariesByContract(companyId, contractId)
+                .stream()
+                .map(VersionDto::from)
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public DownloadPayload downloadVersion(UUID contractId, UUID versionId) {
+        UUID companyId = SecurityUtils.currentCompanyId();
+        Contract contract = contractRepository.findByIdAndCompanyId(contractId, companyId)
+                .orElseThrow(() -> new ResourceNotFoundException("Contract not found."));
+
+        UUID targetVersionId = versionId != null ? versionId : contract.getCurrentVersionId();
+        if (targetVersionId == null) {
+            throw new ResourceNotFoundException("No document has been uploaded for this contract.");
+        }
+
+        ContractVersion version = versionRepository.findByIdAndCompanyId(targetVersionId, companyId)
+                .filter(v -> v.getContractId().equals(contract.getId()))
+                .orElseThrow(() -> new ResourceNotFoundException("Contract document version not found."));
+
+        Resource resource = storageService.loadAsResource(version.getStoredFilePath());
+        auditLogService.recordCurrent("CONTRACT_DOCUMENT_DOWNLOADED", "CONTRACT", contract.getId(),
+                contract.getContractNumber() + " v" + version.getVersionNumber(),
+                Map.of("versionId", version.getId().toString(), "fileName", version.getFileName()));
+
+        return new DownloadPayload(resource, version.getFileName(), version.getMimeType());
+    }
+
+    @Transactional(readOnly = true)
+    public List<ContractCompareOptionDto> comparableOptions() {
+        return contractRepository.findComparableOptions(SecurityUtils.currentCompanyId())
+                .stream()
+                .map(p -> new ContractCompareOptionDto(
+                        p.getId(), p.getContractNumber(), p.getTitle(),
+                        p.getCurrentVersionId(), p.getCurrentVersionNumber(), p.getCounterpartyName()
+                ))
+                .toList();
+    }
+
+    private ContractVersion attachNewVersion(Contract contract, MultipartFile file, String changeSummary, UUID userId) {
+        int nextVersion = contract.getCurrentVersionNumber() + 1;
+        FileStorageService.StoredFileResult stored = storageService.storeContractDocument(
+                contract.getCompanyId(), contract.getId(), nextVersion, file
+        );
+
+        ContractVersion version = new ContractVersion();
+        version.setCompanyId(contract.getCompanyId());
+        version.setContractId(contract.getId());
+        version.setVersionNumber(nextVersion);
+        version.setFileName(stored.fileName());
+        version.setStoredFilePath(stored.storedRelativePath());
+        version.setMimeType(stored.mimeType());
+        version.setFileSizeBytes(stored.fileSizeBytes());
+        version.setFileChecksumSha256(stored.sha256());
+        version.setExtractedText(stored.extractedText());
+        version.setChangeSummary(blankToNull(changeSummary));
+        version.setUploadedBy(userId);
+        versionRepository.save(version);
+
+        contract.setCurrentVersionId(version.getId());
+        contract.setCurrentVersionNumber(nextVersion);
+        contractRepository.save(contract);
+        return version;
+    }
+
+    private void validateContractRequest(ContractUpsertRequest req) {
+        if (!TYPES.contains(req.contractType())) {
+            throw new BusinessException("Invalid contract type.");
+        }
+        if (req.status() != null && !STATUSES.contains(req.status())) {
+            throw new BusinessException("Invalid contract status.");
+        }
+        if (req.renewalType() != null && !RENEWAL_TYPES.contains(req.renewalType())) {
+            throw new BusinessException("Invalid renewal type.");
+        }
+        if (req.effectiveDate() != null && req.expiryDate() != null && req.expiryDate().isBefore(req.effectiveDate())) {
+            throw new BusinessException("Expiry date cannot be earlier than the effective date.");
+        }
+    }
+
+    private void validateCompanyOwner(UUID companyId, UUID ownerId) {
+        userRepository.findByIdAndCompanyId(ownerId, companyId)
+                .orElseThrow(() -> new BusinessException("Selected contract owner does not belong to this workspace."));
+    }
+
+    private void validateCompanyCounterparty(UUID companyId, UUID counterpartyId) {
+        if (counterpartyId != null) {
+            counterpartyRepository.findByIdAndCompanyId(counterpartyId, companyId)
+                    .orElseThrow(() -> new BusinessException("Selected counterparty does not belong to this workspace."));
+        }
+    }
+
+    private void applyFields(Contract c, ContractUpsertRequest req, UUID ownerId) {
+        c.setTitle(req.title().trim());
+        c.setCounterpartyId(req.counterpartyId());
+        c.setOwnerId(ownerId);
+        c.setContractType(req.contractType());
+        c.setStatus(req.status() != null ? req.status() : (c.getStatus() != null ? c.getStatus() : "DRAFT"));
+        c.setContractValue(req.contractValue() != null ? req.contractValue() : BigDecimal.ZERO);
+        c.setCurrency(req.currency() != null && !req.currency().isBlank() ? req.currency().toUpperCase() : "USD");
+        c.setEffectiveDate(req.effectiveDate());
+        c.setExpiryDate(req.expiryDate());
+        c.setSignedDate(req.signedDate());
+        c.setRenewalType(req.renewalType() != null ? req.renewalType() : "MANUAL");
+        c.setRenewalDate(req.renewalDate() != null ? req.renewalDate() : req.expiryDate());
+        c.setNoticePeriodDays(req.noticePeriodDays() != null ? req.noticePeriodDays() : 30);
+        c.setAutoRenewalTermMonths(req.autoRenewalTermMonths());
+        c.setDepartment(blankToNull(req.department()));
+        c.setSummary(blankToNull(req.summary()));
+    }
+
+    private String generateContractNumber() {
+        return "CTR-" + LocalDate.now().getYear() + "-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+    }
+
+    private String blankToNull(String val) {
+        return (val == null || val.isBlank()) ? null : val.trim();
+    }
+
+    public record DownloadPayload(Resource resource, String fileName, String mimeType) {}
+
+    public record ContractCompareOptionDto(
+            UUID id,
+            String contractNumber,
+            String title,
+            UUID currentVersionId,
+            int currentVersionNumber,
+            String counterpartyName
+    ) {}
+
+    public record RegisterStatsDto(
+            long totalActivePortfolio,
+            long activeCount,
+            long pendingApprovalCount,
+            long expiringSoonCount,
+            long expiredCount,
+            long draftCount,
+            long archivedCount,
+            long missingDataCount,
+            BigDecimal livePortfolioValue
+    ) {}
+
+    public record ContractSummaryDto(
+            UUID id,
+            String contractNumber,
+            String title,
+            UUID counterpartyId,
+            String counterpartyName,
+            UUID ownerId,
+            String ownerName,
+            String contractType,
+            String status,
+            BigDecimal contractValue,
+            String currency,
+            LocalDate effectiveDate,
+            LocalDate expiryDate,
+            LocalDate signedDate,
+            LocalDate renewalDate,
+            String renewalType,
+            int noticePeriodDays,
+            String department,
+            int currentVersionNumber,
+            UUID currentVersionId,
+            Instant updatedAt
+    ) {
+        static ContractSummaryDto from(ContractRepository.ContractListProjection p) {
+            return new ContractSummaryDto(
+                    p.getId(), p.getContractNumber(), p.getTitle(), p.getCounterpartyId(),
+                    p.getCounterpartyName(), p.getOwnerId(), p.getOwnerName(), p.getContractType(),
+                    p.getStatus(), p.getContractValue(), p.getCurrency(), p.getEffectiveDate(),
+                    p.getExpiryDate(), p.getSignedDate(), p.getRenewalDate(), p.getRenewalType(),
+                    p.getNoticePeriodDays(), p.getDepartment(), p.getCurrentVersionNumber(),
+                    p.getCurrentVersionId(), p.getUpdatedAt()
+            );
+        }
+    }
+
+    public record ContractListBundle(RegisterStatsDto stats, PageResponse<ContractSummaryDto> contracts) {}
+
+    public record VersionDto(
+            UUID id,
+            UUID contractId,
+            int versionNumber,
+            String fileName,
+            String mimeType,
+            long fileSizeBytes,
+            String sha256,
+            String changeSummary,
+            UUID uploadedBy,
+            String uploadedByName,
+            Instant createdAt
+    ) {
+        static VersionDto from(ContractVersionRepository.VersionSummaryProjection p) {
+            return new VersionDto(
+                    p.getId(), p.getContractId(), p.getVersionNumber(), p.getFileName(),
+                    p.getMimeType(), p.getFileSizeBytes(), p.getFileChecksumSha256(),
+                    p.getChangeSummary(), p.getUploadedBy(), p.getUploadedByName(), p.getCreatedAt()
+            );
+        }
+    }
+
+    public record ContractDetailDto(
+            UUID id,
+            String contractNumber,
+            String title,
+            UUID counterpartyId,
+            String counterpartyName,
+            UUID ownerId,
+            String ownerName,
+            String contractType,
+            String status,
+            BigDecimal contractValue,
+            String currency,
+            LocalDate effectiveDate,
+            LocalDate expiryDate,
+            LocalDate signedDate,
+            String renewalType,
+            LocalDate renewalDate,
+            int noticePeriodDays,
+            Integer autoRenewalTermMonths,
+            String department,
+            String summary,
+            UUID currentVersionId,
+            int currentVersionNumber,
+            Instant archivedAt,
+            Instant createdAt,
+            Instant updatedAt,
+            List<VersionDto> versions
+    ) {}
+
+    public record ContractUpsertRequest(
+            @Size(max = 60) String contractNumber,
+            @NotBlank @Size(max = 255) String title,
+            UUID counterpartyId,
+            UUID ownerId,
+            @NotBlank String contractType,
+            String status,
+            @NotNull @DecimalMin("0.00") BigDecimal contractValue,
+            @Pattern(regexp = "^[A-Za-z]{3}$") String currency,
+            LocalDate effectiveDate,
+            LocalDate expiryDate,
+            LocalDate signedDate,
+            String renewalType,
+            LocalDate renewalDate,
+            @Min(0) @Max(365) Integer noticePeriodDays,
+            @Min(1) @Max(120) Integer autoRenewalTermMonths,
+            @Size(max = 100) String department,
+            @Size(max = 4000) String summary
+    ) {}
+}

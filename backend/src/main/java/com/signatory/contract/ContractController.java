@@ -1,0 +1,142 @@
+package com.signatory.contract;
+
+import com.signatory.common.ApiResponse;
+import jakarta.validation.Valid;
+import org.springframework.core.io.Resource;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.UUID;
+
+@RestController
+@RequestMapping("/api/v1/contracts")
+public class ContractController {
+
+    private final ContractService contractService;
+    private final ContractComparisonService comparisonService;
+
+    public ContractController(ContractService contractService, ContractComparisonService comparisonService) {
+        this.contractService = contractService;
+        this.comparisonService = comparisonService;
+    }
+
+    @GetMapping
+    public ApiResponse<ContractService.ContractListBundle> list(
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String contractType,
+            @RequestParam(required = false) UUID counterpartyId,
+            @RequestParam(required = false) UUID ownerId,
+            @RequestParam(defaultValue = "false") boolean includeArchived,
+            @RequestParam(defaultValue = "false") boolean missingData,
+            @RequestParam(required = false) String query,
+            @RequestParam(defaultValue = "updatedAt") String sortBy,
+            @RequestParam(defaultValue = "desc") String sortDir,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "10") int size
+    ) {
+        return ApiResponse.ok(contractService.list(
+                status, contractType, counterpartyId, ownerId,
+                includeArchived, missingData, query, sortBy, sortDir, page, size
+        ));
+    }
+
+    @GetMapping("/comparable-options")
+    public ApiResponse<List<ContractService.ContractCompareOptionDto>> comparableOptions() {
+        return ApiResponse.ok(contractService.comparableOptions());
+    }
+
+    @GetMapping("/compare")
+    public ApiResponse<ContractComparisonService.ComparisonResult> compare(
+            @RequestParam(required = false) UUID leftVersionId,
+            @RequestParam(required = false) UUID rightVersionId,
+            @RequestParam(required = false) UUID leftContractId,
+            @RequestParam(required = false) UUID rightContractId
+    ) {
+        return ApiResponse.ok(comparisonService.compare(leftVersionId, rightVersionId, leftContractId, rightContractId));
+    }
+
+    @GetMapping("/{id}")
+    public ApiResponse<ContractService.ContractDetailDto> get(@PathVariable UUID id) {
+        return ApiResponse.ok(contractService.get(id));
+    }
+
+    @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @ResponseStatus(HttpStatus.CREATED)
+    public ApiResponse<ContractService.ContractDetailDto> createMultipart(
+            @Valid @RequestPart("contract") ContractService.ContractUpsertRequest request,
+            @RequestPart(value = "file", required = false) MultipartFile file
+    ) {
+        return ApiResponse.ok("Contract created.", contractService.create(request, file));
+    }
+
+    @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)
+    @ResponseStatus(HttpStatus.CREATED)
+    public ApiResponse<ContractService.ContractDetailDto> createJson(
+            @Valid @RequestBody ContractService.ContractUpsertRequest request
+    ) {
+        return ApiResponse.ok("Contract created.", contractService.create(request, null));
+    }
+
+    @PutMapping("/{id}")
+    public ApiResponse<ContractService.ContractDetailDto> update(
+            @PathVariable UUID id,
+            @Valid @RequestBody ContractService.ContractUpsertRequest request
+    ) {
+        return ApiResponse.ok("Contract updated.", contractService.update(id, request));
+    }
+
+    @PostMapping("/{id}/archive")
+    public ApiResponse<Void> archive(@PathVariable UUID id) {
+        contractService.archive(id);
+        return ApiResponse.message("Contract archived.");
+    }
+
+    @PostMapping("/{id}/restore")
+    public ApiResponse<Void> restore(@PathVariable UUID id) {
+        contractService.restore(id);
+        return ApiResponse.message("Contract restored to draft.");
+    }
+
+    @GetMapping("/{id}/versions")
+    public ApiResponse<List<ContractService.VersionDto>> listVersions(@PathVariable UUID id) {
+        return ApiResponse.ok(contractService.listVersions(id));
+    }
+
+    @PostMapping(value = "/{id}/versions", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @ResponseStatus(HttpStatus.CREATED)
+    public ApiResponse<ContractService.VersionDto> uploadVersion(
+            @PathVariable UUID id,
+            @RequestPart("file") MultipartFile file,
+            @RequestParam(required = false) String changeSummary
+    ) {
+        return ApiResponse.ok("New version uploaded.", contractService.uploadNewVersion(id, file, changeSummary));
+    }
+
+    @GetMapping("/{id}/download")
+    public ResponseEntity<Resource> downloadCurrent(@PathVariable UUID id) {
+        return buildDownloadResponse(contractService.downloadVersion(id, null));
+    }
+
+    @GetMapping("/{id}/versions/{versionId}/download")
+    public ResponseEntity<Resource> downloadVersion(@PathVariable UUID id, @PathVariable UUID versionId) {
+        return buildDownloadResponse(contractService.downloadVersion(id, versionId));
+    }
+
+    private ResponseEntity<Resource> buildDownloadResponse(ContractService.DownloadPayload payload) {
+        ContentDisposition disposition = ContentDisposition.attachment()
+                .filename(payload.fileName(), StandardCharsets.UTF_8)
+                .build();
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
+                .header("X-Content-Type-Options", "nosniff")
+                .contentType(MediaType.parseMediaType(payload.mimeType()))
+                .body(payload.resource());
+    }
+}

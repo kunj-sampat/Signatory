@@ -1,0 +1,18 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Backend build & runtime storage
+backend/target/
+backend/storage/
+backend/.mvn/
+*.log
+*.jar
+
+# OS & IDEs
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.iml

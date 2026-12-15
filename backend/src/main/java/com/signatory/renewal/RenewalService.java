@@ -1,0 +1,352 @@
+package com.signatory.renewal;
+
+import com.signatory.audit.AuditLogService;
+import com.signatory.common.BusinessException;
+import com.signatory.common.PageResponse;
+import com.signatory.common.ResourceNotFoundException;
+import com.signatory.contract.Contract;
+import com.signatory.contract.ContractRepository;
+import com.signatory.email.EmailService;
+import com.signatory.notification.NotificationService;
+import com.signatory.obligation.ObligationRepository;
+import com.signatory.security.SecurityUtils;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+import jakarta.validation.constraints.NotNull;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+@Service
+public class RenewalService {
+
+    private static final Logger log = LoggerFactory.getLogger(RenewalService.class);
+    private static final List<Integer> REMINDER_WINDOWS = List.of(30, 14, 7, 1);
+
+    @PersistenceContext
+    private EntityManager em;
+
+    private final ContractRepository contractRepository;
+    private final ObligationRepository obligationRepository;
+    private final RenewalReminderLogRepository reminderLogRepository;
+    private final NotificationService notificationService;
+    private final EmailService emailService;
+    private final AuditLogService auditLogService;
+
+    public RenewalService(
+            ContractRepository contractRepository,
+            ObligationRepository obligationRepository,
+            RenewalReminderLogRepository reminderLogRepository,
+            NotificationService notificationService,
+            EmailService emailService,
+            AuditLogService auditLogService
+    ) {
+        this.contractRepository = contractRepository;
+        this.obligationRepository = obligationRepository;
+        this.reminderLogRepository = reminderLogRepository;
+        this.notificationService = notificationService;
+        this.emailService = emailService;
+        this.auditLogService = auditLogService;
+    }
+
+    @Transactional(readOnly = true)
+    @SuppressWarnings("unchecked")
+    public RenewalBundleDto listRenewals(String window, String query, int page, int size) {
+        UUID companyId = SecurityUtils.currentCompanyId();
+        int safeSize = Math.min(Math.max(size, 1), 100);
+        int safePage = Math.max(page, 0);
+
+        String windowFilter = switch (window != null ? window.toUpperCase() : "ALL") {
+            case "30" -> "AND COALESCE(c.renewal_date, c.expiry_date) BETWEEN CURRENT_DATE AND CURRENT_DATE + 30";
+            case "60" -> "AND COALESCE(c.renewal_date, c.expiry_date) BETWEEN CURRENT_DATE AND CURRENT_DATE + 60";
+            case "90" -> "AND COALESCE(c.renewal_date, c.expiry_date) BETWEEN CURRENT_DATE AND CURRENT_DATE + 90";
+            case "NOTICE" -> "AND (COALESCE(c.renewal_date, c.expiry_date) - c.notice_period_days) <= CURRENT_DATE AND COALESCE(c.renewal_date, c.expiry_date) >= CURRENT_DATE";
+            case "EXPIRED" -> "AND COALESCE(c.expiry_date, c.renewal_date) < CURRENT_DATE";
+            default -> "";
+        };
+
+        String searchClause = (query != null && !query.isBlank())
+                ? "AND (c.title ILIKE :q OR c.contract_number ILIKE :q OR COALESCE(cp.name, '') ILIKE :q)"
+                : "";
+
+        String sql = """
+                SELECT c.id,
+                       c.contract_number,
+                       c.title,
+                       COALESCE(cp.name, 'Unassigned') AS counterparty_name,
+                       u.full_name AS owner_name,
+                       c.status,
+                       c.renewal_type,
+                       c.contract_value,
+                       c.currency,
+                       c.expiry_date,
+                       c.renewal_date,
+                       c.notice_period_days,
+                       (COALESCE(c.renewal_date, c.expiry_date) - c.notice_period_days) AS notice_deadline,
+                       (COALESCE(c.renewal_date, c.expiry_date) - CURRENT_DATE) AS days_remaining
+                FROM contracts c
+                LEFT JOIN counterparties cp ON cp.id = c.counterparty_id
+                JOIN users u ON u.id = c.owner_id
+                WHERE c.company_id = :companyId
+                  AND c.archived_at IS NULL
+                  AND (c.expiry_date IS NOT NULL OR c.renewal_date IS NOT NULL)
+                  %s
+                  %s
+                ORDER BY COALESCE(c.renewal_date, c.expiry_date) ASC
+                """.formatted(windowFilter, searchClause);
+
+        String countSql = """
+                SELECT COUNT(*)
+                FROM contracts c
+                LEFT JOIN counterparties cp ON cp.id = c.counterparty_id
+                WHERE c.company_id = :companyId
+                  AND c.archived_at IS NULL
+                  AND (c.expiry_date IS NOT NULL OR c.renewal_date IS NOT NULL)
+                  %s
+                  %s
+                """.formatted(windowFilter, searchClause);
+
+        var dataQuery = em.createNativeQuery(sql)
+                .setParameter("companyId", companyId)
+                .setFirstResult(safePage * safeSize)
+                .setMaxResults(safeSize);
+
+        var countQuery = em.createNativeQuery(countSql)
+                .setParameter("companyId", companyId);
+
+        if (!searchClause.isEmpty()) {
+            String q = "%" + query.trim() + "%";
+            dataQuery.setParameter("q", q);
+            countQuery.setParameter("q", q);
+        }
+
+        List<Object[]> rows = dataQuery.getResultList();
+        long total = ((Number) countQuery.getSingleResult()).longValue();
+
+        List<RenewalItemDto> items = rows.stream().map(r -> new RenewalItemDto(
+                (UUID) r[0],
+                (String) r[1],
+                (String) r[2],
+                (String) r[3],
+                (String) r[4],
+                (String) r[5],
+                (String) r[6],
+                (BigDecimal) r[7],
+                (String) r[8],
+                toLocalDate(r[9]),
+                toLocalDate(r[10]),
+                ((Number) r[11]).intValue(),
+                toLocalDate(r[12]),
+                ((Number) r[13]).intValue()
+        )).toList();
+
+        Object[] statsRow = (Object[]) em.createNativeQuery("""
+                SELECT
+                    COUNT(*) FILTER (WHERE COALESCE(renewal_date, expiry_date) BETWEEN CURRENT_DATE AND CURRENT_DATE + 30) AS within30,
+                    COUNT(*) FILTER (WHERE COALESCE(renewal_date, expiry_date) BETWEEN CURRENT_DATE AND CURRENT_DATE + 90) AS within90,
+                    COUNT(*) FILTER (WHERE (COALESCE(renewal_date, expiry_date) - notice_period_days) <= CURRENT_DATE AND COALESCE(renewal_date, expiry_date) >= CURRENT_DATE) AS inNotice,
+                    COUNT(*) FILTER (WHERE COALESCE(expiry_date, renewal_date) < CURRENT_DATE) AS expiredCount,
+                    COALESCE(SUM(contract_value) FILTER (WHERE COALESCE(renewal_date, expiry_date) BETWEEN CURRENT_DATE AND CURRENT_DATE + 90), 0) AS valueAtRenewal90
+                FROM contracts
+                WHERE company_id = :companyId
+                  AND archived_at IS NULL
+                  AND (expiry_date IS NOT NULL OR renewal_date IS NOT NULL)
+                """)
+                .setParameter("companyId", companyId)
+                .getSingleResult();
+
+        RenewalStatsDto stats = new RenewalStatsDto(
+                ((Number) statsRow[0]).longValue(),
+                ((Number) statsRow[1]).longValue(),
+                ((Number) statsRow[2]).longValue(),
+                ((Number) statsRow[3]).longValue(),
+                (BigDecimal) statsRow[4]
+        );
+
+        Page<RenewalItemDto> pageObj = new PageImpl<>(items, PageRequest.of(safePage, safeSize), total);
+        return new RenewalBundleDto(stats, PageResponse.from(pageObj));
+    }
+
+    @Transactional
+    public void renewContract(UUID contractId, RenewContractRequest req) {
+        SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER", "EMPLOYEE");
+        UUID companyId = SecurityUtils.currentCompanyId();
+
+        Contract contract = contractRepository.findByIdAndCompanyId(contractId, companyId)
+                .orElseThrow(() -> new ResourceNotFoundException("Contract not found."));
+
+        if (req.newExpiryDate().isBefore(LocalDate.now())) {
+            throw new BusinessException("New expiry date must be in the future.");
+        }
+
+        contract.setEffectiveDate(req.newEffectiveDate() != null ? req.newEffectiveDate() : LocalDate.now());
+        contract.setExpiryDate(req.newExpiryDate());
+        contract.setRenewalDate(req.newRenewalDate() != null ? req.newRenewalDate() : req.newExpiryDate());
+        if (req.newContractValue() != null) {
+            contract.setContractValue(req.newContractValue());
+        }
+        contract.setStatus("ACTIVE");
+        contractRepository.save(contract);
+
+        auditLogService.recordCurrent("CONTRACT_RENEWED", "CONTRACT", contract.getId(),
+                contract.getContractNumber() + " — " + contract.getTitle(),
+                Map.of("newExpiryDate", contract.getExpiryDate().toString()));
+    }
+
+    @Scheduled(cron = "${app.renewal.reminder-cron:0 0 8 * * *}")
+    @Transactional
+    public void processDailyLifecycleAndReminders() {
+        LocalDate today = LocalDate.now();
+        Instant now = Instant.now();
+
+        int overdueObligations = obligationRepository.markOverdue(today, now);
+
+        int expiredContracts = em.createNativeQuery("""
+                UPDATE contracts
+                SET status = 'EXPIRED', updated_at = NOW()
+                WHERE archived_at IS NULL
+                  AND status IN ('ACTIVE', 'EXPIRING_SOON', 'APPROVED')
+                  AND expiry_date IS NOT NULL
+                  AND expiry_date < CURRENT_DATE
+                """).executeUpdate();
+
+        int expiringSoonContracts = em.createNativeQuery("""
+                UPDATE contracts
+                SET status = 'EXPIRING_SOON', updated_at = NOW()
+                WHERE archived_at IS NULL
+                  AND status IN ('ACTIVE', 'APPROVED')
+                  AND COALESCE(renewal_date, expiry_date) IS NOT NULL
+                  AND COALESCE(renewal_date, expiry_date) >= CURRENT_DATE
+                  AND (
+                       COALESCE(renewal_date, expiry_date) <= CURRENT_DATE + 30
+                       OR (COALESCE(renewal_date, expiry_date) - notice_period_days) <= CURRENT_DATE
+                  )
+                """).executeUpdate();
+
+        @SuppressWarnings("unchecked")
+        List<Object[]> candidates = em.createNativeQuery("""
+                SELECT c.id, c.company_id, c.contract_number, c.title,
+                       COALESCE(cp.name, 'Unassigned') AS counterparty_name,
+                       u.id AS owner_id, u.email AS owner_email, u.full_name AS owner_name,
+                       COALESCE(c.renewal_date, c.expiry_date) AS target_date,
+                       c.renewal_type
+                FROM contracts c
+                LEFT JOIN counterparties cp ON cp.id = c.counterparty_id
+                JOIN users u ON u.id = c.owner_id
+                WHERE c.archived_at IS NULL
+                  AND c.status IN ('ACTIVE', 'EXPIRING_SOON', 'APPROVED')
+                  AND u.status = 'ACTIVE'
+                  AND COALESCE(c.renewal_date, c.expiry_date) BETWEEN CURRENT_DATE AND CURRENT_DATE + 30
+                """).getResultList();
+
+        int remindersSent = 0;
+        for (Object[] row : candidates) {
+            UUID contractId = (UUID) row[0];
+            UUID companyId = (UUID) row[1];
+            String contractNumber = (String) row[2];
+            String title = (String) row[3];
+            String counterparty = (String) row[4];
+            UUID ownerId = (UUID) row[5];
+            String ownerEmail = (String) row[6];
+            String ownerName = (String) row[7];
+            LocalDate targetDate = toLocalDate(row[8]);
+            String renewalType = (String) row[9];
+
+            if (targetDate == null) continue;
+            int daysRemaining = (int) ChronoUnit.DAYS.between(today, targetDate);
+
+            Integer matchedWindow = REMINDER_WINDOWS.stream()
+                    .filter(w -> daysRemaining <= w)
+                    .min(Integer::compareTo)
+                    .orElse(null);
+
+            if (matchedWindow == null) continue;
+
+            boolean alreadySent = reminderLogRepository
+                    .existsByContractIdAndReminderWindowDaysAndTargetDateAndRecipientEmail(
+                            contractId, matchedWindow, targetDate, ownerEmail
+                    );
+            if (alreadySent) continue;
+
+            RenewalReminderLog logEntry = new RenewalReminderLog();
+            logEntry.setCompanyId(companyId);
+            logEntry.setContractId(contractId);
+            logEntry.setReminderWindowDays(matchedWindow);
+            logEntry.setTargetDate(targetDate);
+            logEntry.setRecipientEmail(ownerEmail);
+            reminderLogRepository.save(logEntry);
+
+            String reminderType = "AUTO_RENEW".equals(renewalType) ? "Renewal" : "Expiry";
+            notificationService.notifyUser(
+                    companyId, ownerId, "RENEWAL",
+                    reminderType + " reminder: " + contractNumber,
+                    "\"" + title + "\" reaches its " + reminderType.toLowerCase() + " date on " + targetDate + " (" + daysRemaining + " days).",
+                    "CONTRACT", contractId
+            );
+
+            emailService.sendRenewalOrExpiryReminder(
+                    ownerEmail, ownerName, contractNumber, title, counterparty, targetDate, daysRemaining, reminderType
+            );
+            remindersSent++;
+        }
+
+        if (overdueObligations > 0 || expiredContracts > 0 || expiringSoonContracts > 0 || remindersSent > 0) {
+            log.info("Lifecycle sweep: overdueObligations={}, expired={}, expiringSoon={}, remindersSent={}",
+                    overdueObligations, expiredContracts, expiringSoonContracts, remindersSent);
+        }
+    }
+
+    private LocalDate toLocalDate(Object val) {
+        if (val == null) return null;
+        if (val instanceof LocalDate ld) return ld;
+        if (val instanceof java.sql.Date sd) return sd.toLocalDate();
+        return LocalDate.parse(val.toString());
+    }
+
+    public record RenewContractRequest(
+            LocalDate newEffectiveDate,
+            @NotNull LocalDate newExpiryDate,
+            LocalDate newRenewalDate,
+            BigDecimal newContractValue
+    ) {}
+
+    public record RenewalStatsDto(
+            long within30Days,
+            long within90Days,
+            long inNoticePeriod,
+            long expiredCount,
+            BigDecimal valueAtRenewal90
+    ) {}
+
+    public record RenewalItemDto(
+            UUID contractId,
+            String contractNumber,
+            String title,
+            String counterpartyName,
+            String ownerName,
+            String status,
+            String renewalType,
+            BigDecimal contractValue,
+            String currency,
+            LocalDate expiryDate,
+            LocalDate renewalDate,
+            int noticePeriodDays,
+            LocalDate noticeDeadline,
+            int daysRemaining
+    ) {}
+
+    public record RenewalBundleDto(RenewalStatsDto stats, PageResponse<RenewalItemDto> renewals) {}
+}

@@ -1,0 +1,280 @@
+package com.signatory.workspace;
+
+import com.signatory.audit.AuditLogService;
+import com.signatory.common.BusinessException;
+import com.signatory.common.PageResponse;
+import com.signatory.common.ResourceNotFoundException;
+import com.signatory.security.SecurityUtils;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+@Service
+public class WorkspaceService {
+
+    private static final Set<String> VALID_ROLES = Set.of("ADMIN", "LEGAL_MANAGER", "APPROVER", "EMPLOYEE", "VIEWER");
+    private static final Set<String> VALID_STATUSES = Set.of("PENDING_VERIFICATION", "ACTIVE", "SUSPENDED");
+    private static final Set<String> VALID_VIEW_COLORS = Set.of("blue", "gray", "orange", "green", "red");
+
+    private final CompanyRepository companyRepository;
+    private final UserAccountRepository userRepository;
+    private final SavedViewRepository savedViewRepository;
+    private final PasswordEncoder passwordEncoder;
+    private final AuditLogService auditLogService;
+
+    public WorkspaceService(
+            CompanyRepository companyRepository,
+            UserAccountRepository userRepository,
+            SavedViewRepository savedViewRepository,
+            PasswordEncoder passwordEncoder,
+            AuditLogService auditLogService
+    ) {
+        this.companyRepository = companyRepository;
+        this.userRepository = userRepository;
+        this.savedViewRepository = savedViewRepository;
+        this.passwordEncoder = passwordEncoder;
+        this.auditLogService = auditLogService;
+    }
+
+    @Transactional(readOnly = true)
+    public CompanyResponse getCurrentCompany() {
+        Company company = companyRepository.findById(SecurityUtils.currentCompanyId())
+                .orElseThrow(() -> new ResourceNotFoundException("Company workspace not found."));
+        return CompanyResponse.from(company);
+    }
+
+    @Transactional
+    public CompanyResponse updateCurrentCompany(UpdateCompanyRequest req) {
+        SecurityUtils.requireAnyRole("ADMIN");
+        Company company = companyRepository.findById(SecurityUtils.currentCompanyId())
+                .orElseThrow(() -> new ResourceNotFoundException("Company workspace not found."));
+
+        company.setName(req.name().trim());
+        company.setIndustry(req.industry() != null ? req.industry().trim() : null);
+        company.setDefaultCurrency(req.defaultCurrency().toUpperCase());
+        company.setFiscalYearStartMonth(req.fiscalYearStartMonth());
+        company.setDefaultNoticeDays(req.defaultNoticeDays());
+        companyRepository.save(company);
+
+        auditLogService.recordCurrent("WORKSPACE_UPDATED", "COMPANY", company.getId(), company.getName(),
+                Map.of("currency", company.getDefaultCurrency(), "defaultNoticeDays", company.getDefaultNoticeDays()));
+
+        return CompanyResponse.from(company);
+    }
+
+    @Transactional(readOnly = true)
+    public List<UserSummary> listActiveDirectoryUsers() {
+        return userRepository.findByCompanyIdAndStatusOrderByFullNameAsc(SecurityUtils.currentCompanyId(), "ACTIVE")
+                .stream()
+                .map(u -> new UserSummary(u.getId(), u.getFullName(), u.getEmail(), u.getRole(), u.getJobTitle()))
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<UserResponse> listUsers(String role, String status, String query, int page, int size) {
+        SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER");
+        int safeSize = Math.min(Math.max(size, 1), 100);
+        var result = userRepository.searchByCompany(
+                SecurityUtils.currentCompanyId(),
+                blankToNull(role),
+                blankToNull(status),
+                blankToNull(query),
+                PageRequest.of(Math.max(page, 0), safeSize)
+        ).map(UserResponse::from);
+        return PageResponse.from(result);
+    }
+
+    @Transactional
+    public UserResponse createWorkspaceUser(CreateUserRequest req) {
+        SecurityUtils.requireAnyRole("ADMIN");
+        UUID companyId = SecurityUtils.currentCompanyId();
+        String normalizedEmail = req.email().trim().toLowerCase();
+
+        if (!VALID_ROLES.contains(req.role())) {
+            throw new BusinessException("Invalid role specified.");
+        }
+        if (userRepository.existsByEmailIgnoreCase(normalizedEmail)) {
+            throw new BusinessException("An account with this email already exists.", HttpStatus.CONFLICT);
+        }
+
+        UserAccount user = new UserAccount();
+        user.setCompanyId(companyId);
+        user.setEmail(normalizedEmail);
+        user.setPasswordHash(passwordEncoder.encode(req.temporaryPassword()));
+        user.setFullName(req.fullName().trim());
+        user.setJobTitle(req.jobTitle() != null ? req.jobTitle().trim() : null);
+        user.setRole(req.role());
+        user.setEmailVerified(true);
+        user.setEmailVerifiedAt(Instant.now());
+        user.setStatus("ACTIVE");
+        userRepository.save(user);
+
+        auditLogService.recordCurrent("USER_CREATED", "USER", user.getId(), user.getEmail(),
+                Map.of("role", user.getRole(), "fullName", user.getFullName()));
+
+        return UserResponse.from(user);
+    }
+
+    @Transactional
+    public UserResponse updateUser(UUID userId, UpdateUserRequest req) {
+        SecurityUtils.requireAnyRole("ADMIN");
+        UUID companyId = SecurityUtils.currentCompanyId();
+        UserAccount target = userRepository.findByIdAndCompanyId(userId, companyId)
+                .orElseThrow(() -> new ResourceNotFoundException("Workspace member not found."));
+
+        if (!VALID_ROLES.contains(req.role())) {
+            throw new BusinessException("Invalid role.");
+        }
+        if (!VALID_STATUSES.contains(req.status())) {
+            throw new BusinessException("Invalid account status.");
+        }
+
+        boolean losingAdmin = "ADMIN".equals(target.getRole()) &&
+                (!"ADMIN".equals(req.role()) || !"ACTIVE".equals(req.status()));
+        if (losingAdmin) {
+            long activeAdmins = userRepository.countByCompanyIdAndRoleAndStatus(companyId, "ADMIN", "ACTIVE");
+            if (activeAdmins <= 1) {
+                throw new BusinessException("At least one active company administrator is required.");
+            }
+        }
+
+        target.setFullName(req.fullName().trim());
+        target.setJobTitle(req.jobTitle() != null ? req.jobTitle().trim() : null);
+        target.setRole(req.role());
+        target.setStatus(req.status());
+        userRepository.save(target);
+
+        auditLogService.recordCurrent("USER_UPDATED", "USER", target.getId(), target.getEmail(),
+                Map.of("role", target.getRole(), "status", target.getStatus()));
+
+        return UserResponse.from(target);
+    }
+
+    @Transactional(readOnly = true)
+    public List<SavedViewResponse> listSavedViews() {
+        return savedViewRepository.findByCompanyIdOrderByCreatedAtAsc(SecurityUtils.currentCompanyId())
+                .stream()
+                .map(SavedViewResponse::from)
+                .toList();
+    }
+
+    @Transactional
+    public SavedViewResponse createSavedView(CreateSavedViewRequest req) {
+        SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER", "APPROVER", "EMPLOYEE");
+        String color = VALID_VIEW_COLORS.contains(req.color()) ? req.color() : "blue";
+        SavedView view = new SavedView();
+        view.setCompanyId(SecurityUtils.currentCompanyId());
+        view.setCreatedBy(SecurityUtils.currentUserId());
+        view.setName(req.name().trim());
+        view.setColor(color);
+        view.setTargetPage(req.targetPage().trim());
+        view.setFilterParams(req.filterParams() != null ? req.filterParams() : Map.of());
+        savedViewRepository.save(view);
+        return SavedViewResponse.from(view);
+    }
+
+    @Transactional
+    public void deleteSavedView(UUID id) {
+        SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER", "APPROVER", "EMPLOYEE");
+        SavedView view = savedViewRepository.findByIdAndCompanyId(id, SecurityUtils.currentCompanyId())
+                .orElseThrow(() -> new ResourceNotFoundException("Saved view not found."));
+        savedViewRepository.delete(view);
+    }
+
+    private String blankToNull(String val) {
+        return (val == null || val.isBlank()) ? null : val.trim();
+    }
+
+    public record CompanyResponse(
+            UUID id,
+            String name,
+            String slug,
+            String industry,
+            String defaultCurrency,
+            short fiscalYearStartMonth,
+            int defaultNoticeDays,
+            Instant createdAt
+    ) {
+        static CompanyResponse from(Company c) {
+            return new CompanyResponse(
+                    c.getId(), c.getName(), c.getSlug(), c.getIndustry(),
+                    c.getDefaultCurrency(), c.getFiscalYearStartMonth(),
+                    c.getDefaultNoticeDays(), c.getCreatedAt()
+            );
+        }
+    }
+
+    public record UpdateCompanyRequest(
+            @NotBlank @Size(max = 150) String name,
+            @Size(max = 100) String industry,
+            @NotBlank @Pattern(regexp = "^[A-Za-z]{3}$") String defaultCurrency,
+            @Min(1) @Max(12) short fiscalYearStartMonth,
+            @Min(0) @Max(365) int defaultNoticeDays
+    ) {}
+
+    public record UserSummary(UUID id, String fullName, String email, String role, String jobTitle) {}
+
+    public record UserResponse(
+            UUID id,
+            String email,
+            String fullName,
+            String jobTitle,
+            String role,
+            String status,
+            boolean emailVerified,
+            Instant lastLoginAt,
+            Instant createdAt
+    ) {
+        static UserResponse from(UserAccount u) {
+            return new UserResponse(
+                    u.getId(), u.getEmail(), u.getFullName(), u.getJobTitle(),
+                    u.getRole(), u.getStatus(), u.isEmailVerified(),
+                    u.getLastLoginAt(), u.getCreatedAt()
+            );
+        }
+    }
+
+    public record CreateUserRequest(
+            @NotBlank @Email @Size(max = 255) String email,
+            @NotBlank @Size(min = 2, max = 150) String fullName,
+            @Size(max = 120) String jobTitle,
+            @NotBlank String role,
+            @NotBlank @Size(min = 8, max = 128) String temporaryPassword
+    ) {}
+
+    public record UpdateUserRequest(
+            @NotBlank @Size(min = 2, max = 150) String fullName,
+            @Size(max = 120) String jobTitle,
+            @NotBlank String role,
+            @NotBlank String status
+    ) {}
+
+    public record SavedViewResponse(
+            UUID id,
+            String name,
+            String color,
+            String targetPage,
+            Map<String, Object> filterParams
+    ) {
+        static SavedViewResponse from(SavedView v) {
+            return new SavedViewResponse(v.getId(), v.getName(), v.getColor(), v.getTargetPage(), v.getFilterParams());
+        }
+    }
+
+    public record CreateSavedViewRequest(
+            @NotBlank @Size(max = 100) String name,
+            @NotBlank String color,
+            @NotBlank @Size(max = 40) String targetPage,
+            Map<String, Object> filterParams
+    ) {}
+}

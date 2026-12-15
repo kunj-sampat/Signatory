@@ -1,0 +1,195 @@
+package com.signatory.analytics;
+
+import com.signatory.security.SecurityUtils;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.UUID;
+
+@Service
+public class AnalyticsService {
+
+    @PersistenceContext
+    private EntityManager em;
+
+    @Transactional(readOnly = true)
+    @SuppressWarnings("unchecked")
+    public AnalyticsResponse getReport() {
+        UUID companyId = SecurityUtils.currentCompanyId();
+
+        List<CategoryStat> byStatus = em.createNativeQuery("""
+                SELECT status, COUNT(*) AS cnt, COALESCE(SUM(contract_value), 0) AS total_val
+                FROM contracts
+                WHERE company_id = :companyId
+                GROUP BY status
+                ORDER BY cnt DESC
+                """)
+                .setParameter("companyId", companyId)
+                .getResultList()
+                .stream()
+                .map(r -> toCategoryStat((Object[]) r))
+                .toList();
+
+        List<CategoryStat> byType = em.createNativeQuery("""
+                SELECT contract_type, COUNT(*) AS cnt, COALESCE(SUM(contract_value), 0) AS total_val
+                FROM contracts
+                WHERE company_id = :companyId AND archived_at IS NULL
+                GROUP BY contract_type
+                ORDER BY total_val DESC, cnt DESC
+                """)
+                .setParameter("companyId", companyId)
+                .getResultList()
+                .stream()
+                .map(r -> toCategoryStat((Object[]) r))
+                .toList();
+
+        List<CounterpartyValueStat> topCounterparties = em.createNativeQuery("""
+                SELECT cp.name, cp.type, cp.risk_rating,
+                       COUNT(c.id) AS contract_count,
+                       COALESCE(SUM(c.contract_value), 0) AS total_value
+                FROM counterparties cp
+                JOIN contracts c ON c.counterparty_id = cp.id AND c.company_id = cp.company_id
+                WHERE cp.company_id = :companyId AND c.archived_at IS NULL
+                GROUP BY cp.id, cp.name, cp.type, cp.risk_rating
+                ORDER BY total_value DESC
+                LIMIT 8
+                """)
+                .setParameter("companyId", companyId)
+                .getResultList()
+                .stream()
+                .map(r -> {
+                    Object[] row = (Object[]) r;
+                    return new CounterpartyValueStat(
+                            (String) row[0], (String) row[1], (String) row[2],
+                            ((Number) row[3]).longValue(), (BigDecimal) row[4]
+                    );
+                })
+                .toList();
+
+        List<MonthlyExpiryStat> expiryForecast = em.createNativeQuery("""
+                SELECT TO_CHAR(m.month_start, 'Mon YYYY') AS month_label,
+                       COUNT(c.id) AS contract_count,
+                       COALESCE(SUM(c.contract_value), 0) AS total_value
+                FROM generate_series(
+                    DATE_TRUNC('month', CURRENT_DATE),
+                    DATE_TRUNC('month', CURRENT_DATE) + INTERVAL '5 months',
+                    INTERVAL '1 month'
+                ) m(month_start)
+                LEFT JOIN contracts c
+                  ON c.company_id = :companyId
+                 AND c.archived_at IS NULL
+                 AND COALESCE(c.renewal_date, c.expiry_date) IS NOT NULL
+                 AND DATE_TRUNC('month', COALESCE(c.renewal_date, c.expiry_date)) = m.month_start
+                GROUP BY m.month_start
+                ORDER BY m.month_start ASC
+                """)
+                .setParameter("companyId", companyId)
+                .getResultList()
+                .stream()
+                .map(r -> {
+                    Object[] row = (Object[]) r;
+                    return new MonthlyExpiryStat(
+                            (String) row[0],
+                            ((Number) row[1]).longValue(),
+                            (BigDecimal) row[2]
+                    );
+                })
+                .toList();
+
+        List<ObligationHealthStat> obligationsByPriority = em.createNativeQuery("""
+                SELECT priority,
+                       COUNT(*) AS total_cnt,
+                       COUNT(*) FILTER (WHERE status = 'COMPLETED') AS completed_cnt,
+                       COUNT(*) FILTER (WHERE status = 'OVERDUE' OR (status IN ('OPEN', 'IN_PROGRESS') AND due_date < CURRENT_DATE)) AS overdue_cnt
+                FROM obligations
+                WHERE company_id = :companyId
+                GROUP BY priority
+                ORDER BY CASE priority
+                    WHEN 'CRITICAL' THEN 1
+                    WHEN 'HIGH' THEN 2
+                    WHEN 'MEDIUM' THEN 3
+                    ELSE 4 END
+                """)
+                .setParameter("companyId", companyId)
+                .getResultList()
+                .stream()
+                .map(r -> {
+                    Object[] row = (Object[]) r;
+                    return new ObligationHealthStat(
+                            (String) row[0],
+                            ((Number) row[1]).longValue(),
+                            ((Number) row[2]).longValue(),
+                            ((Number) row[3]).longValue()
+                    );
+                })
+                .toList();
+
+        return new AnalyticsResponse(byStatus, byType, topCounterparties, expiryForecast, obligationsByPriority);
+    }
+
+    @Transactional(readOnly = true)
+    @SuppressWarnings("unchecked")
+    public String exportContractsCsv() {
+        UUID companyId = SecurityUtils.currentCompanyId();
+        List<Object[]> rows = em.createNativeQuery("""
+                SELECT c.contract_number, c.title, COALESCE(cp.name, 'Unassigned'),
+                       u.full_name, c.contract_type, c.status,
+                       c.contract_value, c.currency, c.effective_date,
+                       c.expiry_date, c.renewal_date, c.renewal_type,
+                       c.notice_period_days, c.department
+                FROM contracts c
+                LEFT JOIN counterparties cp ON cp.id = c.counterparty_id
+                JOIN users u ON u.id = c.owner_id
+                WHERE c.company_id = :companyId
+                ORDER BY c.updated_at DESC
+                """)
+                .setParameter("companyId", companyId)
+                .getResultList();
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("Contract Number,Title,Counterparty,Owner,Type,Status,Value,Currency,Effective Date,Expiry Date,Renewal Date,Renewal Type,Notice Days,Department\n");
+        for (Object[] r : rows) {
+            for (int i = 0; i < r.length; i++) {
+                if (i > 0) sb.append(',');
+                sb.append(csvCell(r[i]));
+            }
+            sb.append('\n');
+        }
+        return sb.toString();
+    }
+
+    private String csvCell(Object val) {
+        if (val == null) return "";
+        String str = val.toString();
+        // Prevent CSV formula injection in spreadsheet tools
+        if (!str.isEmpty() && (str.charAt(0) == '=' || str.charAt(0) == '+' || str.charAt(0) == '-' || str.charAt(0) == '@')) {
+            str = "'" + str;
+        }
+        boolean needsQuotes = str.contains(",") || str.contains("\"") || str.contains("\n") || str.contains("\r");
+        if (needsQuotes) {
+            return "\"" + str.replace("\"", "\"\"") + "\"";
+        }
+        return str;
+    }
+
+    private CategoryStat toCategoryStat(Object[] row) {
+        return new CategoryStat((String) row[0], ((Number) row[1]).longValue(), (BigDecimal) row[2]);
+    }
+
+    public record CategoryStat(String label, long count, BigDecimal totalValue) {}
+    public record CounterpartyValueStat(String name, String type, String riskRating, long contractCount, BigDecimal totalValue) {}
+    public record MonthlyExpiryStat(String monthLabel, long contractCount, BigDecimal totalValue) {}
+    public record ObligationHealthStat(String priority, long totalCount, long completedCount, long overdueCount) {}
+
+    public record AnalyticsResponse(
+            List<CategoryStat> contractsByStatus,
+            List<CategoryStat> contractsByType,
+            List<CounterpartyValueStat> topCounterparties,
+            List<MonthlyExpiryStat> expiryForecast,
+            List<ObligationHealthStat> obligationsByPriority
+    ) {}
+}

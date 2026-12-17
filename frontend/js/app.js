@@ -224,12 +224,14 @@ async function boot() {
         return;
     }
 
+    if (VALID_ROUTES.has(hash)) {
+        appState.route = hash;
+    }
+
     try {
-        await refreshSessionInfo();
-        await fetchShellMetadata();
-        if (VALID_ROUTES.has(hash)) {
-            appState.route = hash;
-        }
+        // Run session refresh, shell metadata, and initial dashboard preload in parallel (single RTT)
+        const preload = appState.route === 'today' ? api.get('/api/v1/dashboard').catch(() => null) : Promise.resolve(null);
+        await Promise.all([refreshSessionInfo(), fetchShellMetadata(), preload]);
         await renderWorkspace();
     } catch {
         api.clearSession();

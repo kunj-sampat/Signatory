@@ -4,6 +4,7 @@ import com.signatory.audit.AuditLogService;
 import com.signatory.common.BusinessException;
 import com.signatory.common.PageResponse;
 import com.signatory.common.ResourceNotFoundException;
+import com.signatory.common.WorkspaceCacheService;
 import com.signatory.contract.Contract;
 import com.signatory.contract.ContractRepository;
 import com.signatory.email.EmailService;
@@ -45,6 +46,7 @@ public class RenewalService {
     private final NotificationService notificationService;
     private final EmailService emailService;
     private final AuditLogService auditLogService;
+    private final WorkspaceCacheService cacheService;
 
     public RenewalService(
             ContractRepository contractRepository,
@@ -52,7 +54,8 @@ public class RenewalService {
             RenewalReminderLogRepository reminderLogRepository,
             NotificationService notificationService,
             EmailService emailService,
-            AuditLogService auditLogService
+            AuditLogService auditLogService,
+            WorkspaceCacheService cacheService
     ) {
         this.contractRepository = contractRepository;
         this.obligationRepository = obligationRepository;
@@ -60,6 +63,7 @@ public class RenewalService {
         this.notificationService = notificationService;
         this.emailService = emailService;
         this.auditLogService = auditLogService;
+        this.cacheService = cacheService;
     }
 
     @Transactional(readOnly = true)
@@ -204,6 +208,7 @@ public class RenewalService {
         auditLogService.recordCurrent("CONTRACT_RENEWED", "CONTRACT", contract.getId(),
                 contract.getContractNumber() + " — " + contract.getTitle(),
                 Map.of("newExpiryDate", contract.getExpiryDate().toString()));
+        cacheService.evictCompany(companyId);
     }
 
     @Scheduled(cron = "${app.renewal.reminder-cron:0 0 8 * * *}")
@@ -307,6 +312,10 @@ public class RenewalService {
             log.info("Lifecycle sweep: overdueObligations={}, expired={}, expiringSoon={}, remindersSent={}",
                     overdueObligations, expiredContracts, expiringSoonContracts, remindersSent);
         }
+
+        // Purge expired auth tokens so auth tables and indexes stay compact
+        em.createNativeQuery("DELETE FROM refresh_tokens WHERE expires_at < NOW() - INTERVAL '1 day'").executeUpdate();
+        em.createNativeQuery("DELETE FROM email_verification_tokens WHERE expires_at < NOW() - INTERVAL '1 day'").executeUpdate();
     }
 
     private LocalDate toLocalDate(Object val) {

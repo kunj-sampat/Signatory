@@ -16,6 +16,34 @@ public interface ObligationRepository extends JpaRepository<Obligation, UUID> {
 
     Optional<Obligation> findByIdAndCompanyId(UUID id, UUID companyId);
 
+    @Query(value = """
+            SELECT o.id AS id,
+                   o.contract_id AS contractId,
+                   c.contract_number AS contractNumber,
+                   c.title AS contractTitle,
+                   COALESCE(cp.name, 'Unassigned') AS counterpartyName,
+                   o.title AS title,
+                   o.description AS description,
+                   o.obligation_type AS obligationType,
+                   o.assigned_to AS assignedTo,
+                   u.full_name AS assignedToName,
+                   o.due_date AS dueDate,
+                   CASE
+                       WHEN o.status IN ('OPEN', 'IN_PROGRESS') AND o.due_date < CURRENT_DATE THEN 'OVERDUE'
+                       ELSE o.status
+                   END AS status,
+                   o.priority AS priority,
+                   o.progress_percent AS progressPercent,
+                   o.completed_at AS completedAt,
+                   o.updated_at AS updatedAt
+            FROM obligations o
+            JOIN contracts c ON c.id = o.contract_id AND c.company_id = o.company_id
+            LEFT JOIN counterparties cp ON cp.id = c.counterparty_id
+            JOIN users u ON u.id = o.assigned_to
+            WHERE o.company_id = :companyId AND o.id = :id
+            """, nativeQuery = true)
+    Optional<ObligationProjection> findProjectionById(@Param("companyId") UUID companyId, @Param("id") UUID id);
+
     @Modifying
     @Query("""
             UPDATE Obligation o

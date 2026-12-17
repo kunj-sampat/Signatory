@@ -1,5 +1,6 @@
 package com.signatory.analytics;
 
+import com.signatory.common.WorkspaceCacheService;
 import com.signatory.security.SecurityUtils;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
@@ -13,13 +14,25 @@ import java.util.UUID;
 @Service
 public class AnalyticsService {
 
+    private static final long CACHE_TTL_MS = 60_000L;
+
     @PersistenceContext
     private EntityManager em;
 
+    private final WorkspaceCacheService cacheService;
+
+    public AnalyticsService(WorkspaceCacheService cacheService) {
+        this.cacheService = cacheService;
+    }
+
     @Transactional(readOnly = true)
-    @SuppressWarnings("unchecked")
     public AnalyticsResponse getReport() {
         UUID companyId = SecurityUtils.currentCompanyId();
+        return cacheService.getOrCompute(companyId, "analytics", CACHE_TTL_MS, () -> computeReport(companyId));
+    }
+
+    @SuppressWarnings("unchecked")
+    private AnalyticsResponse computeReport(UUID companyId) {
 
         List<CategoryStat> byStatus = em.createNativeQuery("""
                 SELECT status, COUNT(*) AS cnt, COALESCE(SUM(contract_value), 0) AS total_val

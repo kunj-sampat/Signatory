@@ -43,6 +43,33 @@ public interface ContractApprovalRepository extends JpaRepository<ContractApprov
             LEFT JOIN counterparties cp ON cp.id = c.counterparty_id
             JOIN users u_app ON u_app.id = ca.approver_id
             JOIN users u_asg ON u_asg.id = ca.assigned_by
+            WHERE ca.company_id = :companyId AND ca.id = :id
+            """, nativeQuery = true)
+    Optional<ApprovalQueueProjection> findProjectionById(@Param("companyId") UUID companyId, @Param("id") UUID id);
+
+    @Query(value = """
+            SELECT ca.id AS id,
+                   ca.contract_id AS contractId,
+                   c.contract_number AS contractNumber,
+                   c.title AS contractTitle,
+                   COALESCE(cp.name, 'Unassigned') AS counterpartyName,
+                   c.contract_value AS contractValue,
+                   c.currency AS currency,
+                   ca.approver_id AS approverId,
+                   u_app.full_name AS approverName,
+                   ca.assigned_by AS assignedBy,
+                   u_asg.full_name AS assignedByName,
+                   ca.sequence_order AS sequenceOrder,
+                   ca.status AS status,
+                   ca.due_date AS dueDate,
+                   ca.decision_comment AS decisionComment,
+                   ca.decided_at AS decidedAt,
+                   ca.created_at AS createdAt
+            FROM contract_approvals ca
+            JOIN contracts c ON c.id = ca.contract_id AND c.company_id = ca.company_id
+            LEFT JOIN counterparties cp ON cp.id = c.counterparty_id
+            JOIN users u_app ON u_app.id = ca.approver_id
+            JOIN users u_asg ON u_asg.id = ca.assigned_by
             WHERE ca.company_id = :companyId
               AND (:status IS NULL OR ca.status = :status)
               AND (:approverId IS NULL OR ca.approver_id = :approverId)

@@ -231,8 +231,8 @@ export async function renderContractsPage(container, { session, initialFilters =
 
 export async function openContractFormModal(existingContract, onSaved) {
     const [cpRes, usersRes] = await Promise.all([
-        api.get('/api/v1/counterparties/options'),
-        api.get('/api/v1/workspace/users/directory')
+        api.getCached('/api/v1/counterparties/options', 60000),
+        api.getCached('/api/v1/workspace/users/directory', 60000)
     ]);
     const counterparties = cpRes.data || [];
     const users = usersRes.data || [];
@@ -391,7 +391,7 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
             api.get(`/api/v1/contracts/${contractId}`),
             api.get(`/api/v1/approvals/contracts/${contractId}`),
             api.get(`/api/v1/obligations?contractId=${contractId}&size=50`),
-            api.get('/api/v1/workspace/users/directory')
+            api.getCached('/api/v1/workspace/users/directory', 60000)
         ]);
 
         const c = ctrRes.data;

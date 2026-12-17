@@ -5,6 +5,7 @@ import com.signatory.common.BusinessException;
 import com.signatory.common.ForbiddenException;
 import com.signatory.common.PageResponse;
 import com.signatory.common.ResourceNotFoundException;
+import com.signatory.common.WorkspaceCacheService;
 import com.signatory.contract.Contract;
 import com.signatory.contract.ContractRepository;
 import com.signatory.notification.NotificationService;
@@ -38,19 +39,22 @@ public class ObligationService {
     private final UserAccountRepository userRepository;
     private final NotificationService notificationService;
     private final AuditLogService auditLogService;
+    private final WorkspaceCacheService cacheService;
 
     public ObligationService(
             ObligationRepository obligationRepository,
             ContractRepository contractRepository,
             UserAccountRepository userRepository,
             NotificationService notificationService,
-            AuditLogService auditLogService
+            AuditLogService auditLogService,
+            WorkspaceCacheService cacheService
     ) {
         this.obligationRepository = obligationRepository;
         this.contractRepository = contractRepository;
         this.userRepository = userRepository;
         this.notificationService = notificationService;
         this.auditLogService = auditLogService;
+        this.cacheService = cacheService;
     }
 
     @Transactional(readOnly = true)
@@ -123,6 +127,7 @@ public class ObligationService {
 
         auditLogService.recordCurrent("OBLIGATION_CREATED", "OBLIGATION", ob.getId(), ob.getTitle(),
                 Map.of("contractNumber", contract.getContractNumber(), "dueDate", ob.getDueDate().toString()));
+        cacheService.evictCompany(companyId);
 
         return fetchOneDto(companyId, ob.getId());
     }
@@ -196,15 +201,13 @@ public class ObligationService {
 
         auditLogService.recordCurrent("OBLIGATION_UPDATED", "OBLIGATION", ob.getId(), ob.getTitle(),
                 Map.of("status", ob.getStatus(), "progress", ob.getProgressPercent()));
+        cacheService.evictCompany(companyId);
 
         return fetchOneDto(companyId, ob.getId());
     }
 
     private ObligationDto fetchOneDto(UUID companyId, UUID id) {
-        return obligationRepository.search(companyId, null, null, null, null, null, PageRequest.of(0, 200))
-                .getContent().stream()
-                .filter(p -> p.getId().equals(id))
-                .findFirst()
+        return obligationRepository.findProjectionById(companyId, id)
                 .map(ObligationDto::from)
                 .orElseThrow(() -> new ResourceNotFoundException("Obligation not found."));
     }

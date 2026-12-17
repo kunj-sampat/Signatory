@@ -141,7 +141,7 @@ export async function renderObligationsPage(container, { session, onOpenContract
     const openCreateModal = async () => {
         const [ctrRes, usrRes] = await Promise.all([
             api.get('/api/v1/contracts?size=100'),
-            api.get('/api/v1/workspace/users/directory')
+            api.getCached('/api/v1/workspace/users/directory', 60000)
         ]);
         const contracts = ctrRes.data?.contracts?.items || [];
         const users = usrRes.data || [];

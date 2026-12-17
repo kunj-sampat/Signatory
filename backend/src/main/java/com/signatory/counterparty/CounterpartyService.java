@@ -4,6 +4,7 @@ import com.signatory.audit.AuditLogService;
 import com.signatory.common.BusinessException;
 import com.signatory.common.PageResponse;
 import com.signatory.common.ResourceNotFoundException;
+import com.signatory.common.WorkspaceCacheService;
 import com.signatory.security.SecurityUtils;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
@@ -29,10 +30,16 @@ public class CounterpartyService {
 
     private final CounterpartyRepository counterpartyRepository;
     private final AuditLogService auditLogService;
+    private final WorkspaceCacheService cacheService;
 
-    public CounterpartyService(CounterpartyRepository counterpartyRepository, AuditLogService auditLogService) {
+    public CounterpartyService(
+            CounterpartyRepository counterpartyRepository,
+            AuditLogService auditLogService,
+            WorkspaceCacheService cacheService
+    ) {
         this.counterpartyRepository = counterpartyRepository;
         this.auditLogService = auditLogService;
+        this.cacheService = cacheService;
     }
 
     @Transactional(readOnly = true)
@@ -55,10 +62,13 @@ public class CounterpartyService {
 
     @Transactional(readOnly = true)
     public List<CounterpartyOptionDto> options() {
-        return counterpartyRepository.findByCompanyIdAndStatusOrderByNameAsc(SecurityUtils.currentCompanyId(), "ACTIVE")
-                .stream()
-                .map(c -> new CounterpartyOptionDto(c.getId(), c.getName(), c.getType()))
-                .toList();
+        UUID companyId = SecurityUtils.currentCompanyId();
+        return cacheService.getOrCompute(companyId, "counterpartyOptions", 60_000L, () ->
+                counterpartyRepository.findByCompanyIdAndStatusOrderByNameAsc(companyId, "ACTIVE")
+                        .stream()
+                        .map(c -> new CounterpartyOptionDto(c.getId(), c.getName(), c.getType()))
+                        .toList()
+        );
     }
 
     @Transactional(readOnly = true)
@@ -87,6 +97,7 @@ public class CounterpartyService {
 
         auditLogService.recordCurrent("COUNTERPARTY_CREATED", "COUNTERPARTY", cp.getId(), cp.getName(),
                 Map.of("type", cp.getType(), "riskRating", cp.getRiskRating()));
+        cacheService.evictCompany(companyId);
 
         return CounterpartyDetailDto.from(cp);
     }
@@ -110,6 +121,7 @@ public class CounterpartyService {
 
         auditLogService.recordCurrent("COUNTERPARTY_UPDATED", "COUNTERPARTY", cp.getId(), cp.getName(),
                 Map.of("type", cp.getType(), "status", cp.getStatus()));
+        cacheService.evictCompany(companyId);
 
         return CounterpartyDetailDto.from(cp);
     }

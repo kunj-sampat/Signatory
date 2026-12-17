@@ -1,9 +1,14 @@
 server:
   port: ${SERVER_PORT:8080}
+  tomcat:
+    threads:
+      max: 60
+      min-spare: 4
+    accept-count: 100
   compression:
     enabled: true
     mime-types: application/json,text/plain,text/csv
-    min-response-size: 1024
+    min-response-size: 512
   error:
     include-message: never
     include-stacktrace: never
@@ -11,18 +16,24 @@ server:
 spring:
   application:
     name: signatory-backend
+  main:
+    banner-mode: off
+  jmx:
+    enabled: false
+  config:
+    import: optional:file:.env[.properties],optional:file:backend/.env[.properties]
 
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/signatory}
     username: ${DB_USERNAME:postgres}
     password: ${DB_PASSWORD:postgres}
     hikari:
-      maximum-pool-size: 15
-      minimum-idle: 2
+      maximum-pool-size: 12
+      minimum-idle: 1
       idle-timeout: 180000
       keepalive-time: 60000
       max-lifetime: 300000
-      connection-timeout: 20000
+      connection-timeout: 15000
 
   jpa:
     open-in-view: false
@@ -30,6 +41,11 @@ spring:
       ddl-auto: validate
     properties:
       hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+        boot:
+          allow_jdbc_metadata_access: false
+        temp:
+          use_jdbc_metadata_defaults: false
         jdbc:
           batch_size: 25
           time_zone: UTC
@@ -78,7 +94,7 @@ app:
     max-file-size-bytes: 26214400
   mail:
     enabled: ${MAIL_ENABLED:false}
-    from: ${MAIL_FROM:Signatory <signatory@gmail.com>}
+    from: ${MAIL_FROM:Signatory <signatory2026@gmail.com>}
   renewal:
     reminder-cron: "0 0 8 * * *"
   demo:

@@ -5,6 +5,7 @@ class ApiClient {
         this.session = this.loadSession();
         this.refreshPromise = null;
         this.inflightGets = new Map();
+        this.responseCache = new Map();
         this.onAuthExpired = null;
     }
 
@@ -27,6 +28,7 @@ class ApiClient {
     }
 
     clearSession() {
+        this.responseCache.clear();
         this.setSession(null);
     }
 
@@ -106,23 +108,48 @@ class ApiClient {
         return p;
     }
 
+    async getCached(path, ttlMs = 30000) {
+        const hit = this.responseCache.get(path);
+        if (hit && hit.expiresAt > Date.now()) {
+            return hit.data;
+        }
+        const data = await this.get(path);
+        this.responseCache.set(path, { data, expiresAt: Date.now() + ttlMs });
+        return data;
+    }
+
+    invalidateCache(prefix = '') {
+        if (!prefix) {
+            this.responseCache.clear();
+            return;
+        }
+        for (const key of this.responseCache.keys()) {
+            if (key.startsWith(prefix)) this.responseCache.delete(key);
+        }
+    }
+
     post(path, body) {
+        this.invalidateCache();
         return this.request(path, { method: 'POST', body: body ? JSON.stringify(body) : undefined });
     }
 
     put(path, body) {
+        this.invalidateCache();
         return this.request(path, { method: 'PUT', body: JSON.stringify(body) });
     }
 
     patch(path, body) {
+        this.invalidateCache();
         return this.request(path, { method: 'PATCH', body: body ? JSON.stringify(body) : undefined });
     }
 
     del(path) {
+        this.invalidateCache();
         return this.request(path, { method: 'DELETE' });
     }
 
     upload(path, formData) {
+        this.invalidateCache();
         return this.request(path, { method: 'POST', body: formData });
     }
 

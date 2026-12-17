@@ -4,6 +4,7 @@ import com.signatory.audit.AuditLogService;
 import com.signatory.common.BusinessException;
 import com.signatory.common.PageResponse;
 import com.signatory.common.ResourceNotFoundException;
+import com.signatory.common.WorkspaceCacheService;
 import com.signatory.security.SecurityUtils;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
@@ -31,19 +32,22 @@ public class WorkspaceService {
     private final SavedViewRepository savedViewRepository;
     private final PasswordEncoder passwordEncoder;
     private final AuditLogService auditLogService;
+    private final WorkspaceCacheService cacheService;
 
     public WorkspaceService(
             CompanyRepository companyRepository,
             UserAccountRepository userRepository,
             SavedViewRepository savedViewRepository,
             PasswordEncoder passwordEncoder,
-            AuditLogService auditLogService
+            AuditLogService auditLogService,
+            WorkspaceCacheService cacheService
     ) {
         this.companyRepository = companyRepository;
         this.userRepository = userRepository;
         this.savedViewRepository = savedViewRepository;
         this.passwordEncoder = passwordEncoder;
         this.auditLogService = auditLogService;
+        this.cacheService = cacheService;
     }
 
     @Transactional(readOnly = true)
@@ -74,10 +78,13 @@ public class WorkspaceService {
 
     @Transactional(readOnly = true)
     public List<UserSummary> listActiveDirectoryUsers() {
-        return userRepository.findByCompanyIdAndStatusOrderByFullNameAsc(SecurityUtils.currentCompanyId(), "ACTIVE")
-                .stream()
-                .map(u -> new UserSummary(u.getId(), u.getFullName(), u.getEmail(), u.getRole(), u.getJobTitle()))
-                .toList();
+        UUID companyId = SecurityUtils.currentCompanyId();
+        return cacheService.getOrCompute(companyId, "userDirectory", 60_000L, () ->
+                userRepository.findByCompanyIdAndStatusOrderByFullNameAsc(companyId, "ACTIVE")
+                        .stream()
+                        .map(u -> new UserSummary(u.getId(), u.getFullName(), u.getEmail(), u.getRole(), u.getJobTitle()))
+                        .toList()
+        );
     }
 
     @Transactional(readOnly = true)
@@ -121,6 +128,7 @@ public class WorkspaceService {
 
         auditLogService.recordCurrent("USER_CREATED", "USER", user.getId(), user.getEmail(),
                 Map.of("role", user.getRole(), "fullName", user.getFullName()));
+        cacheService.evictCompany(companyId);
 
         return UserResponse.from(user);
     }
@@ -156,6 +164,7 @@ public class WorkspaceService {
 
         auditLogService.recordCurrent("USER_UPDATED", "USER", target.getId(), target.getEmail(),
                 Map.of("role", target.getRole(), "status", target.getStatus()));
+        cacheService.evictCompany(companyId);
 
         return UserResponse.from(target);
     }

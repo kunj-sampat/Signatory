@@ -1,6 +1,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 
 const PORT = Number(process.env.FRONTEND_PORT || 3000);
 const API_HOST = process.env.API_HOST || '127.0.0.1';
@@ -16,6 +17,8 @@ const MIME_TYPES = {
     '.png': 'image/png',
     '.ico': 'image/x-icon'
 };
+
+const COMPRESSIBLE = new Set(['.html', '.css', '.js', '.json', '.svg']);
 
 const server = http.createServer((req, res) => {
     const reqUrl = new URL(req.url, `http://localhost:${PORT}`);
@@ -54,11 +57,22 @@ const server = http.createServer((req, res) => {
     fs.stat(filePath, (err, stats) => {
         const target = (!err && stats.isFile()) ? filePath : path.join(ROOT, 'index.html');
         const ext = path.extname(target).toLowerCase();
-        res.writeHead(200, {
+        const headers = {
             'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-            'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300'
-        });
-        fs.createReadStream(target).pipe(res);
+            'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+            'Vary': 'Accept-Encoding'
+        };
+
+        const acceptEncoding = String(req.headers['accept-encoding'] || '');
+        const useGzip = COMPRESSIBLE.has(ext) && acceptEncoding.includes('gzip');
+        if (useGzip) {
+            headers['Content-Encoding'] = 'gzip';
+            res.writeHead(200, headers);
+            fs.createReadStream(target).pipe(zlib.createGzip()).pipe(res);
+        } else {
+            res.writeHead(200, headers);
+            fs.createReadStream(target).pipe(res);
+        }
     });
 });
 

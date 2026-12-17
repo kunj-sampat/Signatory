@@ -5,6 +5,7 @@ import com.signatory.common.BusinessException;
 import com.signatory.common.ForbiddenException;
 import com.signatory.common.PageResponse;
 import com.signatory.common.ResourceNotFoundException;
+import com.signatory.common.WorkspaceCacheService;
 import com.signatory.counterparty.Counterparty;
 import com.signatory.counterparty.CounterpartyRepository;
 import com.signatory.security.SecurityUtils;
@@ -59,6 +60,7 @@ public class ContractService {
     private final UserAccountRepository userRepository;
     private final FileStorageService storageService;
     private final AuditLogService auditLogService;
+    private final WorkspaceCacheService cacheService;
 
     public ContractService(
             ContractRepository contractRepository,
@@ -66,7 +68,8 @@ public class ContractService {
             CounterpartyRepository counterpartyRepository,
             UserAccountRepository userRepository,
             FileStorageService storageService,
-            AuditLogService auditLogService
+            AuditLogService auditLogService,
+            WorkspaceCacheService cacheService
     ) {
         this.contractRepository = contractRepository;
         this.versionRepository = versionRepository;
@@ -74,6 +77,7 @@ public class ContractService {
         this.userRepository = userRepository;
         this.storageService = storageService;
         this.auditLogService = auditLogService;
+        this.cacheService = cacheService;
     }
 
     @Transactional(readOnly = true)
@@ -205,6 +209,7 @@ public class ContractService {
         auditLogService.recordCurrent("CONTRACT_CREATED", "CONTRACT", contract.getId(),
                 contract.getContractNumber() + " — " + contract.getTitle(),
                 Map.of("status", contract.getStatus(), "value", contract.getContractValue()));
+        cacheService.evictCompany(companyId);
 
         return get(contract.getId());
     }
@@ -233,6 +238,7 @@ public class ContractService {
         auditLogService.recordCurrent("CONTRACT_UPDATED", "CONTRACT", contract.getId(),
                 contract.getContractNumber() + " — " + contract.getTitle(),
                 Map.of("status", contract.getStatus(), "value", contract.getContractValue()));
+        cacheService.evictCompany(companyId);
 
         return get(contract.getId());
     }
@@ -252,6 +258,7 @@ public class ContractService {
         auditLogService.recordCurrent("CONTRACT_VERSION_UPLOADED", "CONTRACT", contract.getId(),
                 contract.getContractNumber() + " v" + version.getVersionNumber(),
                 Map.of("versionNumber", version.getVersionNumber(), "fileName", version.getFileName()));
+        cacheService.evictCompany(current.companyId());
 
         UserAccount uploader = userRepository.findById(current.userId()).orElse(null);
         return new VersionDto(
@@ -272,7 +279,8 @@ public class ContractService {
     @Transactional
     public void archive(UUID id) {
         SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER");
-        Contract contract = contractRepository.findByIdAndCompanyId(id, SecurityUtils.currentCompanyId())
+        UUID companyId = SecurityUtils.currentCompanyId();
+        Contract contract = contractRepository.findByIdAndCompanyId(id, companyId)
                 .orElseThrow(() -> new ResourceNotFoundException("Contract not found."));
         contract.setArchivedAt(Instant.now());
         contract.setArchivedBy(SecurityUtils.currentUserId());
@@ -281,12 +289,14 @@ public class ContractService {
 
         auditLogService.recordCurrent("CONTRACT_ARCHIVED", "CONTRACT", contract.getId(),
                 contract.getContractNumber() + " — " + contract.getTitle(), Map.of());
+        cacheService.evictCompany(companyId);
     }
 
     @Transactional
     public void restore(UUID id) {
         SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER");
-        Contract contract = contractRepository.findByIdAndCompanyId(id, SecurityUtils.currentCompanyId())
+        UUID companyId = SecurityUtils.currentCompanyId();
+        Contract contract = contractRepository.findByIdAndCompanyId(id, companyId)
                 .orElseThrow(() -> new ResourceNotFoundException("Contract not found."));
         contract.setArchivedAt(null);
         contract.setArchivedBy(null);
@@ -295,6 +305,7 @@ public class ContractService {
 
         auditLogService.recordCurrent("CONTRACT_RESTORED", "CONTRACT", contract.getId(),
                 contract.getContractNumber() + " — " + contract.getTitle(), Map.of());
+        cacheService.evictCompany(companyId);
     }
 
     @Transactional(readOnly = true)

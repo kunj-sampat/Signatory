@@ -5,6 +5,7 @@ import com.signatory.common.BusinessException;
 import com.signatory.common.ForbiddenException;
 import com.signatory.common.PageResponse;
 import com.signatory.common.ResourceNotFoundException;
+import com.signatory.common.WorkspaceCacheService;
 import com.signatory.contract.Contract;
 import com.signatory.contract.ContractRepository;
 import com.signatory.email.EmailService;
@@ -38,6 +39,7 @@ public class ApprovalService {
     private final NotificationService notificationService;
     private final EmailService emailService;
     private final AuditLogService auditLogService;
+    private final WorkspaceCacheService cacheService;
 
     public ApprovalService(
             ContractApprovalRepository approvalRepository,
@@ -46,7 +48,8 @@ public class ApprovalService {
             UserAccountRepository userRepository,
             NotificationService notificationService,
             EmailService emailService,
-            AuditLogService auditLogService
+            AuditLogService auditLogService,
+            WorkspaceCacheService cacheService
     ) {
         this.approvalRepository = approvalRepository;
         this.historyRepository = historyRepository;
@@ -55,6 +58,7 @@ public class ApprovalService {
         this.notificationService = notificationService;
         this.emailService = emailService;
         this.auditLogService = auditLogService;
+        this.cacheService = cacheService;
     }
 
     @Transactional(readOnly = true)
@@ -175,6 +179,7 @@ public class ApprovalService {
         auditLogService.recordCurrent("APPROVALS_ASSIGNED", "CONTRACT", contract.getId(),
                 contract.getContractNumber() + " — " + contract.getTitle(),
                 Map.of("approverCount", created.size()));
+        cacheService.evictCompany(companyId);
 
         return getForContract(contractId).approvals();
     }
@@ -277,11 +282,9 @@ public class ApprovalService {
         auditLogService.recordCurrent("APPROVAL_" + decision, "CONTRACT", contract.getId(),
                 contract.getContractNumber() + " — " + contract.getTitle(),
                 Map.of("approvalId", approval.getId().toString(), "comment", req.comment() != null ? req.comment() : ""));
+        cacheService.evictCompany(companyId);
 
-        return approvalRepository.searchQueue(companyId, null, null, contract.getId(), null, PageRequest.of(0, 50))
-                .getContent().stream()
-                .filter(p -> p.getId().equals(approval.getId()))
-                .findFirst()
+        return approvalRepository.findProjectionById(companyId, approval.getId())
                 .map(ApprovalQueueItemDto::from)
                 .orElseThrow();
     }

@@ -76,6 +76,9 @@ public class RateLimitFilter extends OncePerRequestFilter {
     }
 
     private int resolveLimit(String path, String method) {
+        if ("/api/v1/health".equals(path)) {
+            return 0;
+        }
         if ("/api/v1/auth/login".equals(path) && "POST".equalsIgnoreCase(method)) {
             return 10;
         }

@@ -1,5 +1,6 @@
 package com.signatory.dashboard;
 
+import com.signatory.common.WorkspaceCacheService;
 import com.signatory.security.SecurityUtils;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
@@ -17,89 +18,100 @@ public class DashboardService {
 
     private static final DateTimeFormatter SHORT_DAY_FMT = DateTimeFormatter.ofPattern("d MMM");
     private static final DateTimeFormatter DOW_FMT = DateTimeFormatter.ofPattern("EEE d");
+    private static final long CACHE_TTL_MS = 30_000L;
 
     @PersistenceContext
     private EntityManager em;
 
+    private final WorkspaceCacheService cacheService;
+
+    public DashboardService(WorkspaceCacheService cacheService) {
+        this.cacheService = cacheService;
+    }
+
     @Transactional(readOnly = true)
-    @SuppressWarnings("unchecked")
     public DashboardResponse getDashboard() {
         UUID companyId = SecurityUtils.currentCompanyId();
+        return cacheService.getOrCompute(companyId, "dashboard", CACHE_TTL_MS, () -> computeDashboard(companyId));
+    }
+
+    @SuppressWarnings("unchecked")
+    private DashboardResponse computeDashboard(UUID companyId) {
         LocalDate today = LocalDate.now();
 
-        Object[] contractStats = (Object[]) em.createNativeQuery("""
+        // Single-roundtrip CTE aggregating contracts, approvals, and obligations KPIs
+        Object[] kpiRow = (Object[]) em.createNativeQuery("""
+                WITH cs AS (
+                    SELECT
+                        COUNT(*) FILTER (WHERE archived_at IS NULL) AS total_live,
+                        COUNT(*) FILTER (WHERE status = 'ACTIVE') AS active_count,
+                        COUNT(*) FILTER (WHERE status = 'PENDING_APPROVAL') AS pending_approval_count,
+                        COUNT(*) FILTER (WHERE status = 'EXPIRING_SOON') AS expiring_soon_count,
+                        COUNT(*) FILTER (WHERE status = 'EXPIRED') AS expired_count,
+                        COALESCE(SUM(contract_value) FILTER (WHERE archived_at IS NULL AND status NOT IN ('EXPIRED', 'TERMINATED', 'ARCHIVED')), 0) AS active_value,
+                        COUNT(*) FILTER (WHERE archived_at IS NULL AND COALESCE(renewal_date, expiry_date) BETWEEN CURRENT_DATE AND CURRENT_DATE + 7) AS renewals_week
+                    FROM contracts
+                    WHERE company_id = :companyId
+                ),
+                aps AS (
+                    SELECT
+                        COUNT(*) FILTER (WHERE status = 'APPROVED') AS approved_count,
+                        COUNT(*) FILTER (WHERE status = 'PENDING') AS pending_count,
+                        COUNT(*) FILTER (WHERE status = 'PENDING' AND due_date IS NOT NULL AND due_date < CURRENT_DATE) AS overdue_approvals,
+                        COUNT(*) FILTER (WHERE status = 'PENDING' AND due_date BETWEEN CURRENT_DATE AND CURRENT_DATE + 7) AS due_week_approvals,
+                        COUNT(*) FILTER (WHERE status = 'APPROVED' AND (due_date IS NULL OR decided_at::date <= due_date)) AS on_time_approved
+                    FROM contract_approvals
+                    WHERE company_id = :companyId
+                ),
+                obs AS (
+                    SELECT
+                        COUNT(*) AS total_ob,
+                        COUNT(*) FILTER (WHERE status = 'COMPLETED') AS completed_ob,
+                        COUNT(*) FILTER (WHERE status IN ('OPEN', 'IN_PROGRESS', 'OVERDUE')) AS open_ob,
+                        COUNT(*) FILTER (WHERE status = 'OVERDUE' OR (status IN ('OPEN', 'IN_PROGRESS') AND due_date < CURRENT_DATE)) AS overdue_ob,
+                        COUNT(*) FILTER (WHERE status IN ('OPEN', 'IN_PROGRESS') AND due_date BETWEEN CURRENT_DATE AND CURRENT_DATE + 7) AS due_week_ob,
+                        COUNT(*) FILTER (WHERE status = 'COMPLETED' AND completed_at >= CURRENT_DATE - INTERVAL '7 days') AS completed_week,
+                        MIN(due_date) FILTER (WHERE status = 'OVERDUE' OR (status IN ('OPEN', 'IN_PROGRESS') AND due_date < CURRENT_DATE)) AS oldest_overdue_date
+                    FROM obligations
+                    WHERE company_id = :companyId
+                )
                 SELECT
-                    COUNT(*) FILTER (WHERE archived_at IS NULL) AS total_live,
-                    COUNT(*) FILTER (WHERE status = 'ACTIVE') AS active_count,
-                    COUNT(*) FILTER (WHERE status = 'PENDING_APPROVAL') AS pending_approval_count,
-                    COUNT(*) FILTER (WHERE status = 'EXPIRING_SOON') AS expiring_soon_count,
-                    COUNT(*) FILTER (WHERE status = 'EXPIRED') AS expired_count,
-                    COALESCE(SUM(contract_value) FILTER (WHERE archived_at IS NULL AND status NOT IN ('EXPIRED', 'TERMINATED', 'ARCHIVED')), 0) AS active_value,
-                    COUNT(*) FILTER (WHERE archived_at IS NULL AND COALESCE(renewal_date, expiry_date) BETWEEN CURRENT_DATE AND CURRENT_DATE + 7) AS renewals_week
-                FROM contracts
-                WHERE company_id = :companyId
+                    cs.total_live, cs.active_count, cs.pending_approval_count, cs.expiring_soon_count, cs.expired_count, cs.active_value, cs.renewals_week,
+                    aps.approved_count, aps.pending_count, aps.overdue_approvals, aps.due_week_approvals, aps.on_time_approved,
+                    obs.total_ob, obs.completed_ob, obs.open_ob, obs.overdue_ob, obs.due_week_ob, obs.completed_week, obs.oldest_overdue_date
+                FROM cs, aps, obs
                 """)
                 .setParameter("companyId", companyId)
                 .getSingleResult();
 
-        Object[] approvalStats = (Object[]) em.createNativeQuery("""
-                SELECT
-                    COUNT(*) FILTER (WHERE status = 'APPROVED') AS approved_count,
-                    COUNT(*) FILTER (WHERE status = 'PENDING') AS pending_count,
-                    COUNT(*) FILTER (WHERE status = 'PENDING' AND due_date IS NOT NULL AND due_date < CURRENT_DATE) AS overdue_approvals,
-                    COUNT(*) FILTER (WHERE status = 'PENDING' AND due_date BETWEEN CURRENT_DATE AND CURRENT_DATE + 7) AS due_week_approvals,
-                    COUNT(*) FILTER (WHERE status = 'APPROVED' AND (due_date IS NULL OR decided_at::date <= due_date)) AS on_time_approved
-                FROM contract_approvals
-                WHERE company_id = :companyId
-                """)
-                .setParameter("companyId", companyId)
-                .getSingleResult();
+        long totalContracts = num(kpiRow[0]);
+        long activeContracts = num(kpiRow[1]);
+        long expiringSoon = num(kpiRow[3]);
+        long expiredContracts = num(kpiRow[4]);
+        BigDecimal activeValue = (BigDecimal) kpiRow[5];
+        long renewalsWeek = num(kpiRow[6]);
 
-        Object[] obStats = (Object[]) em.createNativeQuery("""
-                SELECT
-                    COUNT(*) AS total_ob,
-                    COUNT(*) FILTER (WHERE status = 'COMPLETED') AS completed_ob,
-                    COUNT(*) FILTER (WHERE status IN ('OPEN', 'IN_PROGRESS', 'OVERDUE')) AS open_ob,
-                    COUNT(*) FILTER (WHERE status = 'OVERDUE' OR (status IN ('OPEN', 'IN_PROGRESS') AND due_date < CURRENT_DATE)) AS overdue_ob,
-                    COUNT(*) FILTER (WHERE status IN ('OPEN', 'IN_PROGRESS') AND due_date BETWEEN CURRENT_DATE AND CURRENT_DATE + 7) AS due_week_ob,
-                    COUNT(*) FILTER (WHERE status = 'COMPLETED' AND completed_at >= CURRENT_DATE - INTERVAL '7 days') AS completed_week,
-                    MIN(due_date) FILTER (WHERE status = 'OVERDUE' OR (status IN ('OPEN', 'IN_PROGRESS') AND due_date < CURRENT_DATE)) AS oldest_overdue_date
-                FROM obligations
-                WHERE company_id = :companyId
-                """)
-                .setParameter("companyId", companyId)
-                .getSingleResult();
-
-        long totalContracts = num(contractStats[0]);
-        long activeContracts = num(contractStats[1]);
-        long pendingApprovals = num(approvalStats[1]);
-        long expiringSoon = num(contractStats[3]);
-        long expiredContracts = num(contractStats[4]);
-        BigDecimal activeValue = (BigDecimal) contractStats[5];
-        long renewalsWeek = num(contractStats[6]);
-
-        long approvedTotal = num(approvalStats[0]);
-        long overdueApprovals = num(approvalStats[2]);
-        long dueWeekApprovals = num(approvalStats[3]);
-        long onTimeApproved = num(approvalStats[4]);
+        long approvedTotal = num(kpiRow[7]);
+        long pendingApprovals = num(kpiRow[8]);
+        long overdueApprovals = num(kpiRow[9]);
+        long dueWeekApprovals = num(kpiRow[10]);
+        long onTimeApproved = num(kpiRow[11]);
         int approvalOnTimePct = approvedTotal > 0 ? (int) Math.round((onTimeApproved * 100.0) / approvedTotal) : 100;
 
-        long totalObligations = num(obStats[0]);
-        long completedObligations = num(obStats[1]);
-        long openObligations = num(obStats[2]);
-        long overdueObligations = num(obStats[3]);
-        long dueWeekObligations = num(obStats[4]);
-        long completedThisWeek = num(obStats[5]);
-        LocalDate oldestOverdueDate = toLocalDate(obStats[6]);
+        long totalObligations = num(kpiRow[12]);
+        long completedObligations = num(kpiRow[13]);
+        long openObligations = num(kpiRow[14]);
+        long overdueObligations = num(kpiRow[15]);
+        long dueWeekObligations = num(kpiRow[16]);
+        long completedThisWeek = num(kpiRow[17]);
+        LocalDate oldestOverdueDate = toLocalDate(kpiRow[18]);
         int oldestOverdueDays = oldestOverdueDate != null ? (int) Math.max(0, ChronoUnit.DAYS.between(oldestOverdueDate, today)) : 0;
 
         long dueThisWeekOnTrack = renewalsWeek + dueWeekApprovals + dueWeekObligations;
         long dueThisWeekOverdue = overdueApprovals + overdueObligations;
         long dueThisWeekTotal = dueThisWeekOnTrack + dueThisWeekOverdue;
-
         long attentionCount = expiredContracts + overdueObligations + overdueApprovals;
 
-        // 8-day activity & due trend (today - 4 to today + 3)
         LocalDate chartStart = today.minusDays(4);
         LocalDate chartEnd = today.plusDays(3);
 
@@ -149,7 +161,6 @@ public class DashboardService {
             );
         }).toList();
 
-        // Unified Deadlines & Due-This-Week list (top 10 nearest items across renewals, approvals, obligations)
         List<Object[]> deadlineRows = em.createNativeQuery("""
                 SELECT item_type, item_title, owner_name, due_date, item_status, entity_id, contract_id
                 FROM (
@@ -220,7 +231,6 @@ public class DashboardService {
             );
         }).toList();
 
-        // Top assignees with open obligations
         List<Object[]> ownerRows = em.createNativeQuery("""
                 SELECT u.full_name, COUNT(*) AS cnt
                 FROM obligations o
@@ -237,7 +247,6 @@ public class DashboardService {
                 .map(r -> new AssigneeCount((String) r[0], num(r[1])))
                 .toList();
 
-        // Last 4 days completed obligations bar rows
         List<DailyBar> dailyProgress = new ArrayList<>();
         for (int offset = 3; offset >= 0; offset--) {
             LocalDate d = today.minusDays(offset);

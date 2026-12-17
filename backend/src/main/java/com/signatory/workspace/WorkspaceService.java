@@ -9,12 +9,16 @@ import com.signatory.security.SecurityUtils;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import jakarta.persistence.criteria.Predicate;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -90,13 +94,32 @@ public class WorkspaceService {
     @Transactional(readOnly = true)
     public PageResponse<UserResponse> listUsers(String role, String status, String query, int page, int size) {
         SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER");
+        UUID companyId = SecurityUtils.currentCompanyId();
         int safeSize = Math.min(Math.max(size, 1), 100);
-        var result = userRepository.searchByCompany(
-                SecurityUtils.currentCompanyId(),
-                blankToNull(role),
-                blankToNull(status),
-                blankToNull(query),
-                PageRequest.of(Math.max(page, 0), safeSize)
+
+        Specification<UserAccount> spec = (root, cq, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(cb.equal(root.get("companyId"), companyId));
+            if (blankToNull(role) != null) {
+                predicates.add(cb.equal(root.get("role"), role.trim()));
+            }
+            if (blankToNull(status) != null) {
+                predicates.add(cb.equal(root.get("status"), status.trim()));
+            }
+            String q = blankToNull(query);
+            if (q != null) {
+                String pattern = "%" + q.toLowerCase() + "%";
+                predicates.add(cb.or(
+                        cb.like(cb.lower(root.get("fullName")), pattern),
+                        cb.like(cb.lower(root.get("email")), pattern)
+                ));
+            }
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
+
+        var result = userRepository.findAll(
+                spec,
+                PageRequest.of(Math.max(page, 0), safeSize, Sort.by(Sort.Direction.ASC, "fullName"))
         ).map(UserResponse::from);
         return PageResponse.from(result);
     }

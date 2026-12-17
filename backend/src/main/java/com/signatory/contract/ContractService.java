@@ -23,7 +23,6 @@ import jakarta.validation.constraints.Size;
 import org.springframework.core.io.Resource;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
-import org.springframework.data.jpa.domain.JpaSort;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -46,12 +45,12 @@ public class ContractService {
     private static final Set<String> RENEWAL_TYPES = Set.of("AUTO_RENEW", "MANUAL", "EVERGREEN", "NONE");
 
     private static final Map<String, String> SORT_COLUMN_MAP = Map.of(
-            "updatedAt", "c.updated_at",
-            "title", "c.title",
-            "contractValue", "c.contract_value",
-            "expiryDate", "c.expiry_date",
-            "signedDate", "c.signed_date",
-            "renewalDate", "c.renewal_date"
+            "updatedAt", "updated_at",
+            "title", "title",
+            "contractValue", "contract_value",
+            "expiryDate", "expiry_date",
+            "signedDate", "signed_date",
+            "renewalDate", "renewal_date"
     );
 
     private final ContractRepository contractRepository;
@@ -96,10 +95,10 @@ public class ContractService {
     ) {
         UUID companyId = SecurityUtils.currentCompanyId();
         int safeSize = Math.min(Math.max(size, 1), 100);
-        String sortColumn = SORT_COLUMN_MAP.getOrDefault(sortBy, "c.updated_at");
+        String sortColumn = SORT_COLUMN_MAP.getOrDefault(sortBy, "updated_at");
         Sort.Direction direction = "asc".equalsIgnoreCase(sortDir) ? Sort.Direction.ASC : Sort.Direction.DESC;
 
-        var pageable = PageRequest.of(Math.max(page, 0), safeSize, JpaSort.unsafe(direction, sortColumn));
+        var pageable = PageRequest.of(Math.max(page, 0), safeSize, Sort.by(direction, sortColumn));
         var pageData = contractRepository.searchContracts(
                 companyId,
                 includeArchived || "ARCHIVED".equals(status),

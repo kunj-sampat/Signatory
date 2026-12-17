@@ -260,6 +260,30 @@ class SignatoryIntegrationTest {
                 .andReturn();
         assertThat(csvRes.getResponse().getContentAsString()).contains("Cloud Services Master Agreement");
 
+        mockMvc.perform(get("/api/v1/contracts").header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.contracts.items").isArray());
+
+        mockMvc.perform(get("/api/v1/counterparties").header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items").isArray());
+
+        mockMvc.perform(get("/api/v1/approvals").header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items").isArray());
+
+        mockMvc.perform(get("/api/v1/obligations").header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.obligations.items").isArray());
+
+        mockMvc.perform(get("/api/v1/renewals").header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.renewals.items").isArray());
+
+        mockMvc.perform(get("/api/v1/workspace/users").header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items").isArray());
+
         mockMvc.perform(get("/api/v1/audit-logs").header("Authorization", "Bearer " + tokenA))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items").isArray());

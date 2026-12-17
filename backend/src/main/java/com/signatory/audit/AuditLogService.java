@@ -4,10 +4,15 @@ import com.signatory.common.PageResponse;
 import com.signatory.security.SecurityUtils;
 import com.signatory.security.UserPrincipal;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import jakarta.persistence.criteria.Predicate;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -66,15 +71,34 @@ public class AuditLogService {
         UserPrincipal current = SecurityUtils.currentUser();
         UUID effectiveActorFilter = "EMPLOYEE".equals(current.role()) ? current.userId() : actorId;
         int safeSize = Math.min(Math.max(size, 1), 100);
-        var result = auditLogRepository.search(
-                current.companyId(),
-                blankToNull(entityType),
-                entityId,
-                effectiveActorFilter,
-                blankToNull(action),
-                fromDate,
-                toDate,
-                PageRequest.of(Math.max(page, 0), safeSize)
+
+        Specification<AuditLog> spec = (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(cb.equal(root.get("companyId"), current.companyId()));
+            if (blankToNull(entityType) != null) {
+                predicates.add(cb.equal(root.get("entityType"), entityType.trim()));
+            }
+            if (entityId != null) {
+                predicates.add(cb.equal(root.get("entityId"), entityId));
+            }
+            if (effectiveActorFilter != null) {
+                predicates.add(cb.equal(root.get("actorId"), effectiveActorFilter));
+            }
+            if (blankToNull(action) != null) {
+                predicates.add(cb.equal(root.get("action"), action.trim()));
+            }
+            if (fromDate != null) {
+                predicates.add(cb.greaterThanOrEqualTo(root.get("createdAt"), fromDate));
+            }
+            if (toDate != null) {
+                predicates.add(cb.lessThanOrEqualTo(root.get("createdAt"), toDate));
+            }
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
+
+        var result = auditLogRepository.findAll(
+                spec,
+                PageRequest.of(Math.max(page, 0), safeSize, Sort.by(Sort.Direction.DESC, "createdAt"))
         ).map(AuditLogResponse::from);
         return PageResponse.from(result);
     }

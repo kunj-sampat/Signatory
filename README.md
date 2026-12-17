@@ -23,12 +23,8 @@ CREATE DATABASE signatory;
 Flyway automatically applies `backend/src/main/resources/db/migration/V1__init_schema.sql` on startup.
 
 ### 2. Backend (`backend/`)
-Set environment variables (see `backend/.env.example`):
+Copy `backend/.env.example` to `backend/.env` and fill in your PostgreSQL connection details (local PostgreSQL or Neon). Spring Boot loads `backend/.env` automatically on startup:
 ```powershell
-$env:DB_URL="jdbc:postgresql://localhost:5432/signatory"
-$env:DB_USERNAME="postgres"
-$env:DB_PASSWORD="your_postgres_password"
-$env:MAIL_ENABLED="false" # Set true and supply MAIL_HOST/MAIL_USERNAME/MAIL_PASSWORD/MAIL_FROM for SMTP
 cd backend
 mvn spring-boot:run
 ```

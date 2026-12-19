@@ -12,6 +12,7 @@ const ICONS = {
     counterparties: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
     obligations: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>`,
     approvals: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`,
+    signatures: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`,
     renewals: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>`,
     compare: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>`,
     settings: `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
@@ -64,6 +65,7 @@ export function renderShell({ route, session, savedViews = [], unreadCount = 0, 
                     ${navItem('counterparties', 'Counterparties', ICONS.counterparties)}
                     ${navItem('obligations', 'Obligations', ICONS.obligations)}
                     ${navItem('approvals', 'Approvals', ICONS.approvals)}
+                    ${navItem('signatures', 'Signatures', ICONS.signatures)}
                     ${navItem('renewals', 'Renewals', ICONS.renewals)}
                     ${navItem('compare', 'Compare', ICONS.compare)}
                     ${navItem('settings', 'Settings', ICONS.settings)}
@@ -220,9 +222,9 @@ export function openQuickSearchModal(onOpenContract) {
         maxWidth: '560px',
         bodyHtml: `
             <div class="form-field" style="margin-bottom:12px;">
-                <input type="search" id="global-search-input" class="input" placeholder="Search contracts by title, number, or counterparty..." autofocus>
+                <input type="search" id="global-search-input" class="input" placeholder="Search contracts by title, number, counterparty, or document text..." autofocus>
             </div>
-            <div id="global-search-results" class="muted" style="font-size:13px;">Type at least 2 characters to search your workspace contracts.</div>
+            <div id="global-search-results" class="muted" style="font-size:13px;">Type at least 2 characters to search across metadata and extracted contract text.</div>
         `,
         onMount() {
             const input = document.getElementById('global-search-input');

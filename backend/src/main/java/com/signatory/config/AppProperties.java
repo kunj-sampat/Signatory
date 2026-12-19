@@ -11,21 +11,31 @@ public record AppProperties(
         Storage storage,
         Mail mail,
         Renewal renewal,
-        Demo demo
+        Demo demo,
+        Ai ai,
+        Automation automation
 ) {
     public record Security(
             String jwtSecret,
             int accessTokenTtlMinutes,
             int refreshTokenTtlDays,
             int verificationTokenTtlHours,
+            int passwordResetTtlMinutes,
+            int invitationTtlDays,
             int maxFailedLoginAttempts,
             int lockoutMinutes,
             List<String> corsAllowedOrigins
     ) {}
 
     public record Storage(
+            String provider,
             String rootDir,
-            long maxFileSizeBytes
+            long maxFileSizeBytes,
+            String s3Endpoint,
+            String s3Bucket,
+            String s3Region,
+            String s3AccessKey,
+            String s3SecretKey
     ) {}
 
     public record Mail(
@@ -39,5 +49,17 @@ public record AppProperties(
 
     public record Demo(
             boolean seedEnabled
+    ) {}
+
+    public record Ai(
+            boolean enabled,
+            String ollamaBaseUrl,
+            String ollamaModel
+    ) {}
+
+    public record Automation(
+            boolean enabled,
+            String n8nWebhookUrl,
+            String n8nWebhookSecret
     ) {}
 }

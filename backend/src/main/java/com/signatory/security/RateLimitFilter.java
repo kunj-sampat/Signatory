@@ -88,6 +88,15 @@ public class RateLimitFilter extends OncePerRequestFilter {
         if ("/api/v1/auth/resend-verification".equals(path) && "POST".equalsIgnoreCase(method)) {
             return 5;
         }
+        if ("/api/v1/auth/forgot-password".equals(path) && "POST".equalsIgnoreCase(method)) {
+            return 5;
+        }
+        if ("/api/v1/auth/reset-password".equals(path) && "POST".equalsIgnoreCase(method)) {
+            return 10;
+        }
+        if (path.startsWith("/api/v1/signatures/public/")) {
+            return 30;
+        }
         if (path.startsWith("/api/v1/auth/")) {
             return 25;
         }

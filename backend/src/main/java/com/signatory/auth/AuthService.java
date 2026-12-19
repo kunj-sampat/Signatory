@@ -29,7 +29,9 @@ public class AuthService {
     private final UserAccountRepository userRepository;
     private final SavedViewRepository savedViewRepository;
     private final EmailVerificationTokenRepository verificationTokenRepository;
+    private final PasswordResetTokenRepository passwordResetTokenRepository;
     private final RefreshTokenRepository refreshTokenRepository;
+    private final WorkspaceInvitationRepository invitationRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
     private final EmailService emailService;
@@ -41,7 +43,9 @@ public class AuthService {
             UserAccountRepository userRepository,
             SavedViewRepository savedViewRepository,
             EmailVerificationTokenRepository verificationTokenRepository,
+            PasswordResetTokenRepository passwordResetTokenRepository,
             RefreshTokenRepository refreshTokenRepository,
+            WorkspaceInvitationRepository invitationRepository,
             PasswordEncoder passwordEncoder,
             JwtService jwtService,
             EmailService emailService,
@@ -52,7 +56,9 @@ public class AuthService {
         this.userRepository = userRepository;
         this.savedViewRepository = savedViewRepository;
         this.verificationTokenRepository = verificationTokenRepository;
+        this.passwordResetTokenRepository = passwordResetTokenRepository;
         this.refreshTokenRepository = refreshTokenRepository;
+        this.invitationRepository = invitationRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
         this.emailService = emailService;
@@ -260,6 +266,149 @@ public class AuthService {
         );
     }
 
+    @Transactional
+    public void forgotPassword(String emailInput) {
+        if (emailInput == null || emailInput.isBlank()) {
+            return;
+        }
+        String email = emailInput.trim().toLowerCase();
+        userRepository.findByEmailIgnoreCase(email).ifPresent(user -> {
+            if ("SUSPENDED".equals(user.getStatus())) {
+                return;
+            }
+            passwordResetTokenRepository.deleteByUserId(user.getId());
+            String raw = jwtService.generateOpaqueToken();
+            PasswordResetToken prt = new PasswordResetToken();
+            prt.setUserId(user.getId());
+            prt.setTokenHash(JwtService.sha256Hex(raw));
+            prt.setExpiresAt(Instant.now().plus(properties.security().passwordResetTtlMinutes(), ChronoUnit.MINUTES));
+            passwordResetTokenRepository.save(prt);
+
+            emailService.sendPasswordReset(user.getEmail(), user.getFullName(), raw);
+            auditLogService.record(user.getCompanyId(), user.getId(), user.getEmail(), user.getFullName(),
+                    "PASSWORD_RESET_REQUESTED", "USER", user.getId(), user.getEmail(), Map.of());
+        });
+    }
+
+    @Transactional
+    public void resetPassword(ResetPasswordRequest req) {
+        String hash = JwtService.sha256Hex(req.token().trim());
+        PasswordResetToken prt = passwordResetTokenRepository.findByTokenHash(hash)
+                .orElseThrow(() -> new BusinessException("Invalid or expired password reset link."));
+
+        if (prt.getUsedAt() != null) {
+            throw new BusinessException("This password reset link has already been used.");
+        }
+        if (prt.getExpiresAt().isBefore(Instant.now())) {
+            throw new BusinessException("This password reset link has expired. Please request a new one.");
+        }
+
+        UserAccount user = userRepository.findById(prt.getUserId())
+                .orElseThrow(() -> new ResourceNotFoundException("Account not found."));
+
+        Instant now = Instant.now();
+        prt.setUsedAt(now);
+        passwordResetTokenRepository.save(prt);
+
+        user.setPasswordHash(passwordEncoder.encode(req.newPassword()));
+        user.setFailedLoginAttempts(0);
+        user.setLockedUntil(null);
+        if (!user.isEmailVerified()) {
+            user.setEmailVerified(true);
+            user.setEmailVerifiedAt(now);
+            user.setStatus("ACTIVE");
+        }
+        userRepository.save(user);
+        refreshTokenRepository.revokeAllForUser(user.getId());
+
+        auditLogService.record(user.getCompanyId(), user.getId(), user.getEmail(), user.getFullName(),
+                "PASSWORD_RESET_COMPLETED", "USER", user.getId(), user.getEmail(), Map.of());
+    }
+
+    @Transactional
+    public void changePassword(ChangePasswordRequest req) {
+        UserPrincipal current = SecurityUtils.currentUser();
+        UserAccount user = userRepository.findByIdAndCompanyId(current.userId(), current.companyId())
+                .orElseThrow(() -> new ResourceNotFoundException("Account not found."));
+
+        if (!passwordEncoder.matches(req.currentPassword(), user.getPasswordHash())) {
+            throw new BusinessException("Current password is incorrect.");
+        }
+        user.setPasswordHash(passwordEncoder.encode(req.newPassword()));
+        userRepository.save(user);
+        refreshTokenRepository.revokeAllForUser(user.getId());
+
+        auditLogService.recordCurrent("PASSWORD_CHANGED", "USER", user.getId(), user.getEmail(), Map.of());
+    }
+
+    @Transactional(readOnly = true)
+    public InvitationPreviewResponse previewInvitation(String rawToken) {
+        if (rawToken == null || rawToken.isBlank()) {
+            throw new BusinessException("Invitation token is required.");
+        }
+        WorkspaceInvitation inv = invitationRepository.findByTokenHash(JwtService.sha256Hex(rawToken.trim()))
+                .orElseThrow(() -> new BusinessException("Invalid invitation link."));
+        if (!"PENDING".equals(inv.getStatus())) {
+            throw new BusinessException("This invitation is no longer active (" + inv.getStatus().toLowerCase() + ").");
+        }
+        if (inv.getExpiresAt().isBefore(Instant.now())) {
+            throw new BusinessException("This invitation has expired.");
+        }
+        Company company = companyRepository.findById(inv.getCompanyId())
+                .orElseThrow(() -> new ResourceNotFoundException("Company workspace not found."));
+        return new InvitationPreviewResponse(company.getName(), inv.getEmail(), inv.getFullName(), inv.getJobTitle(), inv.getRole());
+    }
+
+    @Transactional
+    public AuthResponse acceptInvitation(AcceptInvitationRequest req) {
+        WorkspaceInvitation inv = invitationRepository.findByTokenHash(JwtService.sha256Hex(req.token().trim()))
+                .orElseThrow(() -> new BusinessException("Invalid invitation link."));
+
+        if (!"PENDING".equals(inv.getStatus())) {
+            throw new BusinessException("This invitation has already been processed.");
+        }
+        if (inv.getExpiresAt().isBefore(Instant.now())) {
+            inv.setStatus("EXPIRED");
+            invitationRepository.save(inv);
+            throw new BusinessException("This invitation has expired.");
+        }
+        if (userRepository.existsByEmailIgnoreCase(inv.getEmail())) {
+            throw new BusinessException("An account with this email already exists.", HttpStatus.CONFLICT);
+        }
+
+        Instant now = Instant.now();
+        UserAccount user = new UserAccount();
+        user.setCompanyId(inv.getCompanyId());
+        user.setEmail(inv.getEmail().toLowerCase());
+        user.setPasswordHash(passwordEncoder.encode(req.password()));
+        user.setFullName(req.fullName() != null && !req.fullName().isBlank() ? req.fullName().trim() : inv.getFullName());
+        user.setJobTitle(inv.getJobTitle());
+        user.setRole(inv.getRole());
+        user.setEmailVerified(true);
+        user.setEmailVerifiedAt(now);
+        user.setStatus("ACTIVE");
+        user.setLastLoginAt(now);
+        userRepository.save(user);
+
+        inv.setStatus("ACCEPTED");
+        inv.setAcceptedAt(now);
+        invitationRepository.save(inv);
+
+        Company company = companyRepository.findById(inv.getCompanyId())
+                .orElseThrow(() -> new ResourceNotFoundException("Company workspace not found."));
+
+        AuthTokens tokens = issueTokens(user);
+        auditLogService.record(inv.getCompanyId(), user.getId(), user.getEmail(), user.getFullName(),
+                "INVITATION_ACCEPTED", "USER", user.getId(), user.getEmail(), Map.of("role", user.getRole()));
+
+        return new AuthResponse(
+                tokens.accessToken(),
+                tokens.refreshToken(),
+                new AuthUserInfo(user.getId(), user.getCompanyId(), user.getEmail(), user.getFullName(), user.getJobTitle(), user.getRole()),
+                new AuthCompanyInfo(company.getId(), company.getName(), company.getSlug(), company.getDefaultCurrency(), company.getDefaultNoticeDays())
+        );
+    }
+
     private AuthTokens issueTokens(UserAccount user) {
         UserPrincipal principal = new UserPrincipal(
                 user.getId(), user.getCompanyId(), user.getEmail(), user.getFullName(), user.getRole()
@@ -356,6 +505,11 @@ public class AuthService {
 
     public record VerifyEmailRequest(@NotBlank String token) {}
     public record ResendVerificationRequest(@NotBlank @Email String email) {}
+    public record ForgotPasswordRequest(@NotBlank @Email String email) {}
+    public record ResetPasswordRequest(@NotBlank String token, @NotBlank @Size(min = 8, max = 128) String newPassword) {}
+    public record ChangePasswordRequest(@NotBlank String currentPassword, @NotBlank @Size(min = 8, max = 128) String newPassword) {}
+    public record AcceptInvitationRequest(@NotBlank String token, @Size(max = 150) String fullName, @NotBlank @Size(min = 8, max = 128) String password) {}
+    public record InvitationPreviewResponse(String companyName, String email, String fullName, String jobTitle, String role) {}
     public record RefreshRequest(@NotBlank String refreshToken) {}
     public record LogoutRequest(String refreshToken) {}
 

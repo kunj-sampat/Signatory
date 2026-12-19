@@ -8,18 +8,14 @@ import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.poi.xwpf.extractor.XWPFWordExtractor;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.springframework.core.io.Resource;
-import org.springframework.core.io.UrlResource;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.MalformedURLException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
@@ -35,20 +31,34 @@ public class FileStorageService {
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             "text/plain",
             "text/markdown",
-            "application/octet-stream" // some browsers send octet-stream for .md or .docx
+            "application/octet-stream"
     );
 
-    private final Path rootDir;
+    private final StorageProvider provider;
     private final long maxFileSizeBytes;
 
     public FileStorageService(AppProperties properties) {
-        this.rootDir = Paths.get(properties.storage().rootDir()).toAbsolutePath().normalize();
         this.maxFileSizeBytes = properties.storage().maxFileSizeBytes();
-        try {
-            Files.createDirectories(this.rootDir);
-        } catch (IOException e) {
-            throw new IllegalStateException("Could not initialize document storage directory", e);
+        String configuredProvider = properties.storage().provider() != null
+                ? properties.storage().provider().trim().toLowerCase()
+                : "local";
+
+        if ("r2".equals(configuredProvider) || "s3".equals(configuredProvider)) {
+            this.provider = new S3CompatibleStorageProvider(
+                    configuredProvider,
+                    properties.storage().s3Endpoint(),
+                    properties.storage().s3Bucket(),
+                    properties.storage().s3Region(),
+                    properties.storage().s3AccessKey(),
+                    properties.storage().s3SecretKey()
+            );
+        } else {
+            this.provider = new LocalDiskStorageProvider(Paths.get(properties.storage().rootDir()));
         }
+    }
+
+    public String activeProviderName() {
+        return provider.providerName();
     }
 
     public StoredFileResult storeContractDocument(UUID companyId, UUID contractId, int versionNumber, MultipartFile file) {
@@ -70,35 +80,27 @@ public class FileStorageService {
             throw new BusinessException("Invalid document MIME type.");
         }
 
-        String relativePath = companyId + "/" + contractId + "/v" + versionNumber + "_" + UUID.randomUUID() + "." + ext;
-        Path targetPath = rootDir.resolve(relativePath).normalize();
-        if (!targetPath.startsWith(rootDir)) {
-            throw new BusinessException("Invalid storage path.");
-        }
-
         try {
-            Files.createDirectories(targetPath.getParent());
-            try (InputStream in = file.getInputStream()) {
-                Files.copy(in, targetPath, StandardCopyOption.REPLACE_EXISTING);
-            }
-            validateMagicBytes(targetPath, ext);
-            String sha256 = computeSha256(targetPath);
-            String extractedText = extractText(targetPath, ext);
+            byte[] bytes = file.getBytes();
+            validateMagicBytes(bytes, ext);
+            String sha256 = computeSha256(bytes);
+            String extractedText = extractText(bytes, ext);
             String resolvedMime = resolveMimeType(ext, contentType);
+            String objectKey = companyId + "/" + contractId + "/v" + versionNumber + "_" + UUID.randomUUID() + "." + ext;
+
+            provider.putObject(objectKey, bytes, resolvedMime);
 
             return new StoredFileResult(
                     originalName,
-                    relativePath.replace("\\", "/"),
+                    objectKey,
                     resolvedMime,
-                    Files.size(targetPath),
+                    bytes.length,
                     sha256,
                     extractedText
             );
         } catch (BusinessException be) {
-            deleteQuietly(targetPath);
             throw be;
         } catch (IOException e) {
-            deleteQuietly(targetPath);
             throw new BusinessException("Failed to process and store uploaded document.");
         }
     }
@@ -107,68 +109,50 @@ public class FileStorageService {
         String safeName = sanitizeFilename(fileName);
         String ext = extractExtension(safeName);
         if (ext.isEmpty()) ext = "txt";
-        String relativePath = companyId + "/" + contractId + "/v" + versionNumber + "_" + UUID.randomUUID() + "." + ext;
-        Path targetPath = rootDir.resolve(relativePath).normalize();
-        try {
-            Files.createDirectories(targetPath.getParent());
-            byte[] bytes = textContent.getBytes(StandardCharsets.UTF_8);
-            Files.write(targetPath, bytes);
-            String sha256 = computeSha256(targetPath);
-            return new StoredFileResult(
-                    safeName,
-                    relativePath.replace("\\", "/"),
-                    "text/plain",
-                    bytes.length,
-                    sha256,
-                    normalizeExtractedText(textContent)
-            );
-        } catch (IOException e) {
-            deleteQuietly(targetPath);
-            throw new BusinessException("Failed to store document.");
+        String objectKey = companyId + "/" + contractId + "/v" + versionNumber + "_" + UUID.randomUUID() + "." + ext;
+        byte[] bytes = textContent.getBytes(StandardCharsets.UTF_8);
+        String sha256 = computeSha256(bytes);
+
+        provider.putObject(objectKey, bytes, "text/plain");
+        return new StoredFileResult(
+                safeName,
+                objectKey,
+                "text/plain",
+                bytes.length,
+                sha256,
+                normalizeExtractedText(textContent)
+        );
+    }
+
+    public Resource loadAsResource(String objectKey) {
+        return provider.getObject(objectKey);
+    }
+
+    private void validateMagicBytes(byte[] bytes, String ext) {
+        if ("pdf".equals(ext) && (bytes.length < 4 || bytes[0] != '%' || bytes[1] != 'P' || bytes[2] != 'D' || bytes[3] != 'F')) {
+            throw new BusinessException("Invalid PDF file signature.");
+        }
+        if ("docx".equals(ext) && (bytes.length < 2 || bytes[0] != 'P' || bytes[1] != 'K')) {
+            throw new BusinessException("Invalid DOCX archive signature.");
         }
     }
 
-    public Resource loadAsResource(String relativePath) {
-        try {
-            Path resolved = rootDir.resolve(relativePath).normalize();
-            if (!resolved.startsWith(rootDir) || !Files.exists(resolved) || !Files.isReadable(resolved)) {
-                throw new BusinessException("Document file not found.");
-            }
-            return new UrlResource(resolved.toUri());
-        } catch (MalformedURLException e) {
-            throw new BusinessException("Invalid document path.");
-        }
-    }
-
-    private void validateMagicBytes(Path path, String ext) throws IOException {
-        byte[] header = new byte[4];
-        try (InputStream in = Files.newInputStream(path)) {
-            int read = in.read(header);
-            if ("pdf".equals(ext) && (read < 4 || header[0] != '%' || header[1] != 'P' || header[2] != 'D' || header[3] != 'F')) {
-                throw new BusinessException("Invalid PDF file signature.");
-            }
-            if ("docx".equals(ext) && (read < 2 || header[0] != 'P' || header[1] != 'K')) {
-                throw new BusinessException("Invalid DOCX archive signature.");
-            }
-        }
-    }
-
-    private String extractText(Path path, String ext) {
+    private String extractText(byte[] bytes, String ext) {
         try {
             return switch (ext) {
                 case "pdf" -> {
-                    try (PDDocument doc = Loader.loadPDF(path.toFile())) {
+                    try (PDDocument doc = Loader.loadPDF(bytes)) {
                         yield normalizeExtractedText(new PDFTextStripper().getText(doc));
                     }
                 }
                 case "docx" -> {
-                    try (InputStream in = Files.newInputStream(path);
+                    try (InputStream in = new ByteArrayInputStream(bytes);
                          XWPFDocument doc = new XWPFDocument(in);
                          XWPFWordExtractor extractor = new XWPFWordExtractor(doc)) {
                         yield normalizeExtractedText(extractor.getText());
                     }
                 }
-                case "txt", "md" -> normalizeExtractedText(Files.readString(path, StandardCharsets.UTF_8));
+                case "txt", "md" -> normalizeExtractedText(new String(bytes, StandardCharsets.UTF_8));
                 default -> "";
             };
         } catch (Exception e) {
@@ -181,17 +165,10 @@ public class FileStorageService {
         return raw.replace("\r\n", "\n").replace("\r", "\n").trim();
     }
 
-    private String computeSha256(Path path) throws IOException {
+    private String computeSha256(byte[] bytes) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] buffer = new byte[8192];
-            try (InputStream in = Files.newInputStream(path)) {
-                int len;
-                while ((len = in.read(buffer)) != -1) {
-                    digest.update(buffer, 0, len);
-                }
-            }
-            return HexFormat.of().formatHex(digest.digest());
+            return HexFormat.of().formatHex(digest.digest(bytes));
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 unavailable", e);
         }
@@ -220,12 +197,6 @@ public class FileStorageService {
             case "md" -> "text/markdown";
             default -> fallback;
         };
-    }
-
-    private void deleteQuietly(Path path) {
-        try {
-            Files.deleteIfExists(path);
-        } catch (IOException ignored) {}
     }
 
     public record StoredFileResult(

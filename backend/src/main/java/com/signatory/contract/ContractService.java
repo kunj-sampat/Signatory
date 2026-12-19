@@ -8,6 +8,7 @@ import com.signatory.common.ResourceNotFoundException;
 import com.signatory.common.WorkspaceCacheService;
 import com.signatory.counterparty.Counterparty;
 import com.signatory.counterparty.CounterpartyRepository;
+import com.signatory.integration.AutomationWebhookService;
 import com.signatory.security.SecurityUtils;
 import com.signatory.security.UserPrincipal;
 import com.signatory.storage.FileStorageService;
@@ -60,6 +61,7 @@ public class ContractService {
     private final FileStorageService storageService;
     private final AuditLogService auditLogService;
     private final WorkspaceCacheService cacheService;
+    private final AutomationWebhookService webhookService;
 
     public ContractService(
             ContractRepository contractRepository,
@@ -68,7 +70,8 @@ public class ContractService {
             UserAccountRepository userRepository,
             FileStorageService storageService,
             AuditLogService auditLogService,
-            WorkspaceCacheService cacheService
+            WorkspaceCacheService cacheService,
+            AutomationWebhookService webhookService
     ) {
         this.contractRepository = contractRepository;
         this.versionRepository = versionRepository;
@@ -77,6 +80,7 @@ public class ContractService {
         this.storageService = storageService;
         this.auditLogService = auditLogService;
         this.cacheService = cacheService;
+        this.webhookService = webhookService;
     }
 
     @Transactional(readOnly = true)
@@ -167,6 +171,7 @@ public class ContractService {
                 c.getSummary(),
                 c.getCurrentVersionId(),
                 c.getCurrentVersionNumber(),
+                c.getVersion(),
                 c.getArchivedAt(),
                 c.getCreatedAt(),
                 c.getUpdatedAt(),
@@ -199,7 +204,7 @@ public class ContractService {
         contract.setContractNumber(contractNumber);
         contract.setCreatedBy(current.userId());
         applyFields(contract, req, ownerId);
-        contractRepository.save(contract);
+        contract = contractRepository.save(contract);
 
         if (initialFile != null && !initialFile.isEmpty()) {
             attachNewVersion(contract, initialFile, "Initial contract document", current.userId());
@@ -209,6 +214,13 @@ public class ContractService {
                 contract.getContractNumber() + " — " + contract.getTitle(),
                 Map.of("status", contract.getStatus(), "value", contract.getContractValue()));
         cacheService.evictCompany(companyId);
+        webhookService.emitEvent(companyId, "contract.created", Map.of(
+                "contractId", contract.getId().toString(),
+                "contractNumber", contract.getContractNumber(),
+                "title", contract.getTitle(),
+                "status", contract.getStatus(),
+                "value", contract.getContractValue()
+        ));
 
         return get(contract.getId());
     }
@@ -224,6 +236,9 @@ public class ContractService {
 
         if ("EMPLOYEE".equals(current.role()) && !contract.getOwnerId().equals(current.userId()) && !contract.getCreatedBy().equals(current.userId())) {
             throw new ForbiddenException("Employees can only edit contracts they own or created.");
+        }
+        if (req.version() != null && !Objects.equals(req.version(), contract.getVersion())) {
+            throw new BusinessException("This contract was updated by another user. Please reload and try again.", HttpStatus.CONFLICT);
         }
 
         validateContractRequest(req);
@@ -320,6 +335,11 @@ public class ContractService {
 
     @Transactional(readOnly = true)
     public DownloadPayload downloadVersion(UUID contractId, UUID versionId) {
+        return loadVersionPayload(contractId, versionId, true);
+    }
+
+    @Transactional(readOnly = true)
+    public PreviewPayload previewVersion(UUID contractId, UUID versionId) {
         UUID companyId = SecurityUtils.currentCompanyId();
         Contract contract = contractRepository.findByIdAndCompanyId(contractId, companyId)
                 .orElseThrow(() -> new ResourceNotFoundException("Contract not found."));
@@ -334,9 +354,29 @@ public class ContractService {
                 .orElseThrow(() -> new ResourceNotFoundException("Contract document version not found."));
 
         Resource resource = storageService.loadAsResource(version.getStoredFilePath());
-        auditLogService.recordCurrent("CONTRACT_DOCUMENT_DOWNLOADED", "CONTRACT", contract.getId(),
-                contract.getContractNumber() + " v" + version.getVersionNumber(),
-                Map.of("versionId", version.getId().toString(), "fileName", version.getFileName()));
+        return new PreviewPayload(resource, version.getFileName(), version.getMimeType(), version.getExtractedText());
+    }
+
+    private DownloadPayload loadVersionPayload(UUID contractId, UUID versionId, boolean auditDownload) {
+        UUID companyId = SecurityUtils.currentCompanyId();
+        Contract contract = contractRepository.findByIdAndCompanyId(contractId, companyId)
+                .orElseThrow(() -> new ResourceNotFoundException("Contract not found."));
+
+        UUID targetVersionId = versionId != null ? versionId : contract.getCurrentVersionId();
+        if (targetVersionId == null) {
+            throw new ResourceNotFoundException("No document has been uploaded for this contract.");
+        }
+
+        ContractVersion version = versionRepository.findByIdAndCompanyId(targetVersionId, companyId)
+                .filter(v -> v.getContractId().equals(contract.getId()))
+                .orElseThrow(() -> new ResourceNotFoundException("Contract document version not found."));
+
+        Resource resource = storageService.loadAsResource(version.getStoredFilePath());
+        if (auditDownload) {
+            auditLogService.recordCurrent("CONTRACT_DOCUMENT_DOWNLOADED", "CONTRACT", contract.getId(),
+                    contract.getContractNumber() + " v" + version.getVersionNumber(),
+                    Map.of("versionId", version.getId().toString(), "fileName", version.getFileName()));
+        }
 
         return new DownloadPayload(resource, version.getFileName(), version.getMimeType());
     }
@@ -433,6 +473,7 @@ public class ContractService {
     }
 
     public record DownloadPayload(Resource resource, String fileName, String mimeType) {}
+    public record PreviewPayload(Resource resource, String fileName, String mimeType, String extractedText) {}
 
     public record ContractCompareOptionDto(
             UUID id,
@@ -537,6 +578,7 @@ public class ContractService {
             String summary,
             UUID currentVersionId,
             int currentVersionNumber,
+            Long version,
             Instant archivedAt,
             Instant createdAt,
             Instant updatedAt,
@@ -560,6 +602,7 @@ public class ContractService {
             @Min(0) @Max(365) Integer noticePeriodDays,
             @Min(1) @Max(120) Integer autoRenewalTermMonths,
             @Size(max = 100) String department,
-            @Size(max = 4000) String summary
+            @Size(max = 4000) String summary,
+            Long version
     ) {}
 }

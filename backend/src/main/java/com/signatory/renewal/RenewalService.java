@@ -8,6 +8,7 @@ import com.signatory.common.WorkspaceCacheService;
 import com.signatory.contract.Contract;
 import com.signatory.contract.ContractRepository;
 import com.signatory.email.EmailService;
+import com.signatory.integration.AutomationWebhookService;
 import com.signatory.notification.NotificationService;
 import com.signatory.obligation.ObligationRepository;
 import com.signatory.security.SecurityUtils;
@@ -47,6 +48,7 @@ public class RenewalService {
     private final EmailService emailService;
     private final AuditLogService auditLogService;
     private final WorkspaceCacheService cacheService;
+    private final AutomationWebhookService webhookService;
 
     public RenewalService(
             ContractRepository contractRepository,
@@ -55,7 +57,8 @@ public class RenewalService {
             NotificationService notificationService,
             EmailService emailService,
             AuditLogService auditLogService,
-            WorkspaceCacheService cacheService
+            WorkspaceCacheService cacheService,
+            AutomationWebhookService webhookService
     ) {
         this.contractRepository = contractRepository;
         this.obligationRepository = obligationRepository;
@@ -64,6 +67,7 @@ public class RenewalService {
         this.emailService = emailService;
         this.auditLogService = auditLogService;
         this.cacheService = cacheService;
+        this.webhookService = webhookService;
     }
 
     @Transactional(readOnly = true)
@@ -305,6 +309,14 @@ public class RenewalService {
             emailService.sendRenewalOrExpiryReminder(
                     ownerEmail, ownerName, contractNumber, title, counterparty, targetDate, daysRemaining, reminderType
             );
+            webhookService.emitEvent(companyId, "contract.expiring", Map.of(
+                    "contractId", contractId.toString(),
+                    "contractNumber", contractNumber,
+                    "title", title,
+                    "targetDate", targetDate.toString(),
+                    "daysRemaining", daysRemaining,
+                    "reminderType", reminderType
+            ));
             remindersSent++;
         }
 
@@ -316,6 +328,7 @@ public class RenewalService {
         // Purge expired auth tokens so auth tables and indexes stay compact
         em.createNativeQuery("DELETE FROM refresh_tokens WHERE expires_at < NOW() - INTERVAL '1 day'").executeUpdate();
         em.createNativeQuery("DELETE FROM email_verification_tokens WHERE expires_at < NOW() - INTERVAL '1 day'").executeUpdate();
+        em.createNativeQuery("DELETE FROM password_reset_tokens WHERE expires_at < NOW() - INTERVAL '1 day'").executeUpdate();
     }
 
     private LocalDate toLocalDate(Object val) {

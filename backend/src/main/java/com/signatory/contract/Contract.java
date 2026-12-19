@@ -82,6 +82,10 @@ public class Contract {
     @Column(name = "created_by", nullable = false)
     private UUID createdBy;
 
+    @Version
+    @Column(nullable = false)
+    private Long version;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 
@@ -140,6 +144,8 @@ public class Contract {
     public void setArchivedBy(UUID archivedBy) { this.archivedBy = archivedBy; }
     public UUID getCreatedBy() { return createdBy; }
     public void setCreatedBy(UUID createdBy) { this.createdBy = createdBy; }
+    public Long getVersion() { return version; }
+    public void setVersion(Long version) { this.version = version; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
 }

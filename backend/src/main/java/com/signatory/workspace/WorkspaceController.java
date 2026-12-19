@@ -78,4 +78,22 @@ public class WorkspaceController {
         workspaceService.deleteSavedView(id);
         return ApiResponse.message("Saved view deleted.");
     }
+
+    @GetMapping("/invitations")
+    public ApiResponse<List<WorkspaceService.InvitationResponse>> listInvitations() {
+        return ApiResponse.ok(workspaceService.listInvitations());
+    }
+
+    @PostMapping("/invitations")
+    public ApiResponse<WorkspaceService.InvitationResponse> createInvitation(
+            @Valid @RequestBody WorkspaceService.CreateInvitationRequest request
+    ) {
+        return ApiResponse.ok("Invitation created.", workspaceService.createInvitation(request));
+    }
+
+    @DeleteMapping("/invitations/{id}")
+    public ApiResponse<Void> revokeInvitation(@PathVariable UUID id) {
+        workspaceService.revokeInvitation(id);
+        return ApiResponse.message("Invitation revoked.");
+    }
 }

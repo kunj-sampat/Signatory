@@ -153,7 +153,7 @@ class ApiClient {
         return this.request(path, { method: 'POST', body: formData });
     }
 
-    async download(path, fallbackName = 'download') {
+    async fetchBlob(path) {
         const headers = new Headers();
         if (this.session?.accessToken) {
             headers.set('Authorization', `Bearer ${this.session.accessToken}`);
@@ -167,16 +167,22 @@ class ApiClient {
             }
         }
         if (!res.ok) {
-            throw new Error('Could not download file.');
+            throw new Error('Could not load document.');
         }
         const disp = res.headers.get('content-disposition') || '';
         const match = disp.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i);
-        const filename = match ? decodeURIComponent(match[1]) : fallbackName;
+        const filename = match ? decodeURIComponent(match[1]) : 'document';
+        const contentType = res.headers.get('content-type') || 'application/octet-stream';
         const blob = await res.blob();
+        return { blob, filename, contentType };
+    }
+
+    async download(path, fallbackName = 'download') {
+        const { blob, filename } = await this.fetchBlob(path);
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = filename;
+        a.download = filename || fallbackName;
         document.body.appendChild(a);
         a.click();
         a.remove();

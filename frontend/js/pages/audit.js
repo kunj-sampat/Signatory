@@ -1,25 +1,58 @@
 import { api } from '../api.js';
-import { esc, fmtDateTime } from '../utils.js';
+import { esc, fmtDateTime, debounce } from '../utils.js';
+import { showToast } from '../components/toast.js';
 
 export async function renderAuditPage(container) {
-    const state = { entityType: '', page: 0, size: 20 };
+    const state = { entityType: '', query: '', page: 0, size: 20, verifyResult: null };
 
     const load = async () => {
         const params = new URLSearchParams({ page: String(state.page), size: String(state.size) });
         if (state.entityType) params.set('entityType', state.entityType);
+        if (state.query) params.set('query', state.query);
         const res = await api.get(`/api/v1/audit-logs?${params.toString()}`);
         render(res.data);
     };
 
+    const runVerify = async () => {
+        try {
+            const res = await api.get('/api/v1/audit-logs/verify');
+            state.verifyResult = res.data;
+            renderCurrentOrReload();
+        } catch (err) {
+            showToast(err.message, 'error');
+        }
+    };
+
+    let lastPageData = null;
+    const renderCurrentOrReload = () => {
+        if (lastPageData) render(lastPageData);
+        else load();
+    };
+
     const render = (page) => {
+        lastPageData = page;
+        const v = state.verifyResult;
+        const canVerify = ['ADMIN', 'LEGAL_MANAGER', 'APPROVER'].includes(api.session?.user?.role);
+
         container.innerHTML = `
             <div class="breadcrumb"><span>Compliance</span><span>/</span><span class="fw-500" style="color:var(--text-primary);">Audit Logs</span></div>
             <div class="page-header">
                 <div>
                     <h1 class="page-title">Audit log</h1>
-                    <p class="page-subtitle">Immutable activity trail of user logins, contract changes, approvals, and downloads.</p>
+                    <p class="page-subtitle">Tamper-evident SHA-256 hash-chained trail of logins, contract updates, approvals, signatures, and downloads.</p>
+                </div>
+                <div class="header-actions">
+                    ${canVerify ? `<button type="button" class="btn btn-secondary" id="aud-verify-btn">Verify chain integrity</button>` : ''}
                 </div>
             </div>
+
+            ${v ? `
+                <div class="info-banner" style="margin-bottom:14px;${v.valid ? '' : 'background:var(--accent-red-soft);border-color:#fecaca;color:#991b1b;'}">
+                    <strong>${v.valid ? 'Audit Chain Verified:' : 'Integrity Warning:'}</strong>
+                    ${esc(v.message)}
+                    ${v.latestHash ? `<span class="muted" style="margin-left:8px;font-family:ui-monospace,monospace;">Latest SHA-256: ${esc(v.latestHash.slice(0, 14))}…</span>` : ''}
+                </div>
+            ` : ''}
 
             <section class="card">
                 <div class="toolbar">
@@ -27,6 +60,10 @@ export async function renderAuditPage(container) {
                         ${['', 'CONTRACT', 'COUNTERPARTY', 'OBLIGATION', 'USER', 'COMPANY'].map(et => `
                             <button type="button" class="filter-pill ${state.entityType === et ? 'active' : ''}" data-et="${et}">${et || 'All activity'}</button>
                         `).join('')}
+                    </div>
+                    <div class="search-input-wrap">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                        <input type="search" class="input search-input" id="aud-search" value="${esc(state.query)}" placeholder="Filter actor, action, or target">
                     </div>
                 </div>
 
@@ -39,6 +76,7 @@ export async function renderAuditPage(container) {
                                 <th>Action</th>
                                 <th>Entity</th>
                                 <th>Target</th>
+                                <th>Chain Hash</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -52,8 +90,9 @@ export async function renderAuditPage(container) {
                                     <td><span class="pill pill-gray">${esc(a.action.replace(/_/g, ' '))}</span></td>
                                     <td class="muted">${esc(a.entityType)}</td>
                                     <td class="fw-500">${esc(a.entityLabel || '—')}</td>
+                                    <td class="muted" style="font-family:ui-monospace,monospace;font-size:11.5px;">${a.entryHash ? esc(a.entryHash.slice(0, 10)) + '…' : 'legacy'}</td>
                                 </tr>
-                            `).join('') : `<tr><td colspan="5"><div class="empty-state"><h3>No audit logs</h3></div></td></tr>`}
+                            `).join('') : `<tr><td colspan="6"><div class="empty-state"><h3>No audit logs</h3></div></td></tr>`}
                         </tbody>
                     </table>
                 </div>
@@ -69,6 +108,8 @@ export async function renderAuditPage(container) {
         `;
 
         container.querySelectorAll('.filter-pill').forEach(b => b.addEventListener('click', () => { state.entityType = b.dataset.et; state.page = 0; load(); }));
+        document.getElementById('aud-search')?.addEventListener('input', debounce((e) => { state.query = e.target.value; state.page = 0; load(); }, 260));
+        document.getElementById('aud-verify-btn')?.addEventListener('click', runVerify);
         document.getElementById('aud-prev')?.addEventListener('click', () => { state.page = Math.max(0, state.page - 1); load(); });
         document.getElementById('aud-next')?.addEventListener('click', () => { state.page += 1; load(); });
     };

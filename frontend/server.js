@@ -20,6 +20,29 @@ const MIME_TYPES = {
 
 const COMPRESSIBLE = new Set(['.html', '.css', '.js', '.json', '.svg']);
 
+const CSP_HEADER = [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com",
+    "img-src 'self' data: blob:",
+    "connect-src 'self'",
+    "frame-src 'self' blob:",
+    "object-src 'self' blob:",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'self'"
+].join('; ');
+
+function applySecurityHeaders(headers) {
+    headers['Content-Security-Policy'] = CSP_HEADER;
+    headers['X-Content-Type-Options'] = 'nosniff';
+    headers['X-Frame-Options'] = 'SAMEORIGIN';
+    headers['Referrer-Policy'] = 'strict-origin-when-cross-origin';
+    headers['Permissions-Policy'] = 'camera=(), microphone=(), geolocation=()';
+    return headers;
+}
+
 const server = http.createServer((req, res) => {
     const reqUrl = new URL(req.url, `http://localhost:${PORT}`);
 
@@ -37,7 +60,7 @@ const server = http.createServer((req, res) => {
         });
 
         proxyReq.on('error', () => {
-            res.writeHead(502, { 'Content-Type': 'application/json' });
+            res.writeHead(502, applySecurityHeaders({ 'Content-Type': 'application/json' }));
             res.end(JSON.stringify({ success: false, message: 'Backend API is currently unavailable.' }));
         });
         req.pipe(proxyReq, { end: true });
@@ -49,7 +72,7 @@ const server = http.createServer((req, res) => {
 
     const filePath = path.normalize(path.join(ROOT, relPath));
     if (!filePath.startsWith(ROOT)) {
-        res.writeHead(403);
+        res.writeHead(403, applySecurityHeaders({ 'Content-Type': 'text/plain' }));
         res.end('Forbidden');
         return;
     }
@@ -57,11 +80,11 @@ const server = http.createServer((req, res) => {
     fs.stat(filePath, (err, stats) => {
         const target = (!err && stats.isFile()) ? filePath : path.join(ROOT, 'index.html');
         const ext = path.extname(target).toLowerCase();
-        const headers = {
+        const headers = applySecurityHeaders({
             'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
             'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
             'Vary': 'Accept-Encoding'
-        };
+        });
 
         const acceptEncoding = String(req.headers['accept-encoding'] || '');
         const useGzip = COMPRESSIBLE.has(ext) && acceptEncoding.includes('gzip');

@@ -12,15 +12,17 @@ import { renderComparePage } from './pages/compare.js';
 import { renderAnalyticsPage } from './pages/analytics.js';
 import { renderAuditPage } from './pages/audit.js';
 import { renderSettingsPage } from './pages/settings.js';
+import { renderSignaturesPage, renderPublicSignPage } from './pages/signatures.js';
 
 const VALID_ROUTES = new Set([
     'today', 'contracts', 'counterparties', 'obligations',
-    'approvals', 'renewals', 'compare', 'analytics', 'audit', 'settings'
+    'approvals', 'signatures', 'renewals', 'compare', 'analytics', 'audit', 'settings'
 ]);
 
 const appState = {
     route: 'today',
     authMode: 'login',
+    authToken: '',
     savedViews: [],
     unreadCount: 0,
     urgentCallout: null,
@@ -29,6 +31,13 @@ const appState = {
 };
 
 const root = document.getElementById('app-root');
+
+function parseHash() {
+    const raw = window.location.hash.replace(/^#/, '');
+    const [path, queryStr] = raw.split('?');
+    const params = new URLSearchParams(queryStr || '');
+    return { path: path || '', params };
+}
 
 api.onAuthExpired = () => {
     showToast('Session expired. Please sign in again.', 'error');
@@ -43,15 +52,22 @@ document.addEventListener('keydown', (e) => {
 });
 
 window.addEventListener('hashchange', () => {
-    const hash = window.location.hash.replace('#', '');
+    const { path, params } = parseHash();
+    if (path === 'sign') {
+        renderPublicSignPage(root, { token: params.get('token') || '', onDone: () => { window.location.hash = 'today'; boot(); } });
+        return;
+    }
+    if (['reset-password', 'accept-invite', 'forgot-password', 'login', 'register', 'verify-pending'].includes(path)) {
+        appState.authMode = path;
+        appState.authToken = params.get('token') || '';
+        renderAuth();
+        return;
+    }
     if (api.isAuthenticated()) {
-        if (VALID_ROUTES.has(hash) && hash !== appState.route) {
-            appState.route = hash;
+        if (VALID_ROUTES.has(path) && path !== appState.route) {
+            appState.route = path;
             renderWorkspace();
         }
-    } else if (['login', 'register', 'verify-pending'].includes(hash)) {
-        appState.authMode = hash;
-        renderAuth();
     }
 });
 
@@ -107,6 +123,7 @@ async function handleLogout() {
     } catch { /* ignore */ }
     api.clearSession();
     appState.authMode = 'login';
+    appState.authToken = '';
     window.location.hash = 'login';
     renderAuth();
 }
@@ -114,8 +131,10 @@ async function handleLogout() {
 function renderAuth() {
     renderAuthPage(root, {
         mode: appState.authMode,
+        token: appState.authToken,
         onSwitchMode: (nextMode) => {
             appState.authMode = nextMode;
+            appState.authToken = '';
             window.location.hash = nextMode;
             renderAuth();
         },
@@ -196,6 +215,9 @@ async function renderWorkspace() {
         case 'approvals':
             await renderApprovalsPage(pageEl, ctx);
             break;
+        case 'signatures':
+            await renderSignaturesPage(pageEl, ctx);
+            break;
         case 'renewals':
             await renderRenewalsPage(pageEl, ctx);
             break;
@@ -217,19 +239,31 @@ async function renderWorkspace() {
 }
 
 async function boot() {
-    const hash = window.location.hash.replace('#', '');
-    if (!api.isAuthenticated()) {
-        appState.authMode = ['register', 'verify-pending'].includes(hash) ? hash : 'login';
+    const { path, params } = parseHash();
+
+    if (path === 'sign') {
+        renderPublicSignPage(root, { token: params.get('token') || '', onDone: () => { window.location.hash = 'today'; boot(); } });
+        return;
+    }
+
+    if (['reset-password', 'accept-invite'].includes(path)) {
+        appState.authMode = path;
+        appState.authToken = params.get('token') || '';
         renderAuth();
         return;
     }
 
-    if (VALID_ROUTES.has(hash)) {
-        appState.route = hash;
+    if (!api.isAuthenticated()) {
+        appState.authMode = ['register', 'verify-pending', 'forgot-password'].includes(path) ? path : 'login';
+        renderAuth();
+        return;
+    }
+
+    if (VALID_ROUTES.has(path)) {
+        appState.route = path;
     }
 
     try {
-        // Run session refresh, shell metadata, and initial dashboard preload in parallel (single RTT)
         const preload = appState.route === 'today' ? api.get('/api/v1/dashboard').catch(() => null) : Promise.resolve(null);
         await Promise.all([refreshSessionInfo(), fetchShellMetadata(), preload]);
         await renderWorkspace();

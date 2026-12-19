@@ -62,4 +62,32 @@ public class AuthController {
     public ApiResponse<AuthService.SessionInfo> me() {
         return ApiResponse.ok(authService.me());
     }
+
+    @PostMapping("/forgot-password")
+    public ApiResponse<Void> forgotPassword(@Valid @RequestBody AuthService.ForgotPasswordRequest request) {
+        authService.forgotPassword(request.email());
+        return ApiResponse.message("If an active account matches that email, a password reset link has been sent.");
+    }
+
+    @PostMapping("/reset-password")
+    public ApiResponse<Void> resetPassword(@Valid @RequestBody AuthService.ResetPasswordRequest request) {
+        authService.resetPassword(request);
+        return ApiResponse.message("Password reset successfully. You can now sign in.");
+    }
+
+    @PostMapping("/change-password")
+    public ApiResponse<Void> changePassword(@Valid @RequestBody AuthService.ChangePasswordRequest request) {
+        authService.changePassword(request);
+        return ApiResponse.message("Password updated successfully.");
+    }
+
+    @GetMapping("/invitations/preview")
+    public ApiResponse<AuthService.InvitationPreviewResponse> previewInvitation(@RequestParam String token) {
+        return ApiResponse.ok(authService.previewInvitation(token));
+    }
+
+    @PostMapping("/accept-invitation")
+    public ApiResponse<AuthService.AuthResponse> acceptInvitation(@Valid @RequestBody AuthService.AcceptInvitationRequest request) {
+        return ApiResponse.ok("Invitation accepted. Welcome to Signatory.", authService.acceptInvitation(request));
+    }
 }

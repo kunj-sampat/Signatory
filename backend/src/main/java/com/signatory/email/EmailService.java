@@ -9,14 +9,19 @@ import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
+import java.time.Instant;
 import java.time.LocalDate;
 
 /**
- * Sends exactly the three required email categories using a single configured sender account:
- * 1. Registration email verification
- * 2. Contract renewal and expiry reminders
- * 3. Contract approval notifications
+ * Handles all workspace emails using a single configured sender account.
+ * Falls back gracefully to console + storage/mail-outbox.log when MAIL_ENABLED=false
+ * or SMTP credentials are not configured yet.
  */
 @Service
 public class EmailService {
@@ -25,10 +30,12 @@ public class EmailService {
 
     private final JavaMailSender mailSender;
     private final AppProperties properties;
+    private final Path outboxLogPath;
 
     public EmailService(JavaMailSender mailSender, AppProperties properties) {
         this.mailSender = mailSender;
         this.properties = properties;
+        this.outboxLogPath = Paths.get(properties.storage().rootDir(), "mail-outbox.log").toAbsolutePath().normalize();
     }
 
     @Async("emailTaskExecutor")
@@ -44,11 +51,57 @@ public class EmailService {
                 <p style="color:#666;font-size:13px;">This link expires in %d hours. If you did not create this account, you can ignore this message.</p>
                 """.formatted(escape(fullName), escape(companyName), verifyUrl, properties.security().verificationTokenTtlHours());
 
-        if (!properties.mail().enabled()) {
-            log.info("[MAIL-DISABLED] Registration verification for {} -> {}", toEmail, verifyUrl);
-            return;
-        }
-        sendHtml(toEmail, subject, wrapTemplate("Verify your email", body));
+        deliver(toEmail, subject, wrapTemplate("Verify your email", body), verifyUrl);
+    }
+
+    @Async("emailTaskExecutor")
+    public void sendPasswordReset(String toEmail, String fullName, String rawToken) {
+        String resetUrl = properties.frontendBaseUrl() + "/#reset-password?token=" + rawToken;
+        String subject = "Reset your Signatory password";
+        String body = """
+                <p>Hello %s,</p>
+                <p>We received a request to reset your Signatory account password. Click below to choose a new password:</p>
+                <p style="margin:24px 0;">
+                  <a href="%s" style="background:#171717;color:#ffffff;padding:11px 20px;border-radius:6px;text-decoration:none;font-weight:600;">Reset password</a>
+                </p>
+                <p style="color:#666;font-size:13px;">This link expires in %d minutes. If you did not request a password reset, you can safely ignore this email.</p>
+                """.formatted(escape(fullName), resetUrl, properties.security().passwordResetTtlMinutes());
+
+        deliver(toEmail, subject, wrapTemplate("Password reset", body), resetUrl);
+    }
+
+    @Async("emailTaskExecutor")
+    public void sendTeamInvitation(String toEmail, String fullName, String companyName, String role, String inviterName, String rawToken) {
+        String inviteUrl = properties.frontendBaseUrl() + "/#accept-invite?token=" + rawToken;
+        String subject = String.format("You're invited to join %s on Signatory", companyName);
+        String body = """
+                <p>Hello %s,</p>
+                <p><strong>%s</strong> invited you to join the <strong>%s</strong> workspace on Signatory as <strong>%s</strong>.</p>
+                <p style="margin:24px 0;">
+                  <a href="%s" style="background:#171717;color:#ffffff;padding:11px 20px;border-radius:6px;text-decoration:none;font-weight:600;">Accept invitation</a>
+                </p>
+                <p style="color:#666;font-size:13px;">This invitation expires in %d days.</p>
+                """.formatted(escape(fullName), escape(inviterName), escape(companyName), escape(role.replace("_", " ")), inviteUrl, properties.security().invitationTtlDays());
+
+        deliver(toEmail, subject, wrapTemplate("Workspace invitation", body), inviteUrl);
+    }
+
+    @Async("emailTaskExecutor")
+    public void sendSignatureRequest(String toEmail, String signerName, String requesterName, String contractNumber, String contractTitle, String rawToken) {
+        String signUrl = properties.frontendBaseUrl() + "/#sign?token=" + rawToken;
+        String subject = String.format("Signature requested: %s (%s)", contractTitle, contractNumber);
+        String body = """
+                <p>Hello %s,</p>
+                <p><strong>%s</strong> requested your electronic signature on the following agreement:</p>
+                <table style="width:100%%;border-collapse:collapse;margin:16px 0;font-size:14px;">
+                  <tr><td style="padding:8px;border-bottom:1px solid #e5e5e2;color:#666;">Contract</td><td style="padding:8px;border-bottom:1px solid #e5e5e2;font-weight:600;">%s (%s)</td></tr>
+                </table>
+                <p style="margin:24px 0;">
+                  <a href="%s" style="background:#171717;color:#ffffff;padding:11px 20px;border-radius:6px;text-decoration:none;font-weight:600;">Review &amp; sign document</a>
+                </p>
+                """.formatted(escape(signerName), escape(requesterName), escape(contractTitle), escape(contractNumber), signUrl);
+
+        deliver(toEmail, subject, wrapTemplate("Signature request", body), signUrl);
     }
 
     @Async("emailTaskExecutor")
@@ -87,11 +140,7 @@ public class EmailService {
                 contractUrl
         );
 
-        if (!properties.mail().enabled()) {
-            log.info("[MAIL-DISABLED] Renewal/expiry reminder to {} for {} ({} days)", toEmail, contractNumber, daysRemaining);
-            return;
-        }
-        sendHtml(toEmail, subject, wrapTemplate(reminderType + " reminder", body));
+        deliver(toEmail, subject, wrapTemplate(reminderType + " reminder", body), contractUrl);
     }
 
     @Async("emailTaskExecutor")
@@ -124,25 +173,37 @@ public class EmailService {
                 approvalsUrl
         );
 
-        if (!properties.mail().enabled()) {
-            log.info("[MAIL-DISABLED] Approval notification to {} for {}: {}", toEmail, contractNumber, eventTitle);
-            return;
-        }
-        sendHtml(toEmail, subject, wrapTemplate("Contract approval update", body));
+        deliver(toEmail, subject, wrapTemplate("Contract approval update", body), approvalsUrl);
     }
 
-    private void sendHtml(String to, String subject, String htmlContent) {
+    private void deliver(String toEmail, String subject, String htmlContent, String actionUrl) {
+        if (!properties.mail().enabled()) {
+            logLocalFallback(toEmail, subject, actionUrl);
+            return;
+        }
         try {
             MimeMessage message = mailSender.createMimeMessage();
             MimeMessageHelper helper = new MimeMessageHelper(message, true, StandardCharsets.UTF_8.name());
             helper.setFrom(properties.mail().from());
-            helper.setTo(to);
+            helper.setTo(toEmail);
             helper.setSubject(subject);
             helper.setText(htmlContent, true);
             mailSender.send(message);
         } catch (Exception ex) {
-            log.error("Failed to send email '{}' to {}: {}", subject, to, ex.getMessage());
+            log.warn("SMTP send failed for '{}' to {} ({}); logging to local outbox.", subject, toEmail, ex.getMessage());
+            logLocalFallback(toEmail, subject, actionUrl);
         }
+    }
+
+    private void logLocalFallback(String toEmail, String subject, String actionUrl) {
+        String line = String.format("[%s] TO=%s | SUBJECT=%s | LINK=%s%n",
+                Instant.now(), toEmail, subject, actionUrl != null ? actionUrl : "-");
+        log.info("[MAIL-FALLBACK] TO={} | SUBJECT={} | LINK={}", toEmail, subject, actionUrl);
+        try {
+            Files.createDirectories(outboxLogPath.getParent());
+            Files.writeString(outboxLogPath, line, StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        } catch (IOException ignored) {}
     }
 
     private String wrapTemplate(String heading, String innerHtml) {

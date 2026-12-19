@@ -56,6 +56,12 @@ public interface ContractRepository extends JpaRepository<Contract, UUID> {
                    OR c.title ILIKE '%' || :query || '%'
                    OR c.contract_number ILIKE '%' || :query || '%'
                    OR COALESCE(cp.name, '') ILIKE '%' || :query || '%'
+                   OR EXISTS (
+                       SELECT 1 FROM contract_versions cv
+                       WHERE cv.contract_id = c.id
+                         AND cv.company_id = c.company_id
+                         AND cv.search_vector @@ plainto_tsquery('english', :query)
+                   )
               ))
             """,
             countQuery = """
@@ -74,6 +80,12 @@ public interface ContractRepository extends JpaRepository<Contract, UUID> {
                    OR c.title ILIKE '%' || :query || '%'
                    OR c.contract_number ILIKE '%' || :query || '%'
                    OR COALESCE(cp.name, '') ILIKE '%' || :query || '%'
+                   OR EXISTS (
+                       SELECT 1 FROM contract_versions cv
+                       WHERE cv.contract_id = c.id
+                         AND cv.company_id = c.company_id
+                         AND cv.search_vector @@ plainto_tsquery('english', :query)
+                   )
               ))
             """,
             nativeQuery = true)

@@ -129,8 +129,29 @@ public class ContractController {
         return buildDownloadResponse(contractService.downloadVersion(id, versionId));
     }
 
+    @GetMapping("/{id}/preview")
+    public ResponseEntity<Resource> previewCurrent(@PathVariable UUID id) {
+        return buildInlineResponse(contractService.previewVersion(id, null));
+    }
+
+    @GetMapping("/{id}/versions/{versionId}/preview")
+    public ResponseEntity<Resource> previewVersion(@PathVariable UUID id, @PathVariable UUID versionId) {
+        return buildInlineResponse(contractService.previewVersion(id, versionId));
+    }
+
     private ResponseEntity<Resource> buildDownloadResponse(ContractService.DownloadPayload payload) {
         ContentDisposition disposition = ContentDisposition.attachment()
+                .filename(payload.fileName(), StandardCharsets.UTF_8)
+                .build();
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
+                .header("X-Content-Type-Options", "nosniff")
+                .contentType(MediaType.parseMediaType(payload.mimeType()))
+                .body(payload.resource());
+    }
+
+    private ResponseEntity<Resource> buildInlineResponse(ContractService.PreviewPayload payload) {
+        ContentDisposition disposition = ContentDisposition.inline()
                 .filename(payload.fileName(), StandardCharsets.UTF_8)
                 .build();
         return ResponseEntity.ok()

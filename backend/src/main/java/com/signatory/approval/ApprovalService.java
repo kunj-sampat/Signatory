@@ -9,6 +9,7 @@ import com.signatory.common.WorkspaceCacheService;
 import com.signatory.contract.Contract;
 import com.signatory.contract.ContractRepository;
 import com.signatory.email.EmailService;
+import com.signatory.integration.AutomationWebhookService;
 import com.signatory.notification.NotificationService;
 import com.signatory.security.SecurityUtils;
 import com.signatory.security.UserPrincipal;
@@ -40,6 +41,7 @@ public class ApprovalService {
     private final EmailService emailService;
     private final AuditLogService auditLogService;
     private final WorkspaceCacheService cacheService;
+    private final AutomationWebhookService webhookService;
 
     public ApprovalService(
             ContractApprovalRepository approvalRepository,
@@ -49,7 +51,8 @@ public class ApprovalService {
             NotificationService notificationService,
             EmailService emailService,
             AuditLogService auditLogService,
-            WorkspaceCacheService cacheService
+            WorkspaceCacheService cacheService,
+            AutomationWebhookService webhookService
     ) {
         this.approvalRepository = approvalRepository;
         this.historyRepository = historyRepository;
@@ -59,6 +62,7 @@ public class ApprovalService {
         this.emailService = emailService;
         this.auditLogService = auditLogService;
         this.cacheService = cacheService;
+        this.webhookService = webhookService;
     }
 
     @Transactional(readOnly = true)
@@ -269,6 +273,12 @@ public class ApprovalService {
                             "All assigned approvers have approved this agreement. It is now Active in Signatory."
                     );
                 }
+                webhookService.emitEvent(companyId, "contract.approved", Map.of(
+                        "contractId", contract.getId().toString(),
+                        "contractNumber", contract.getContractNumber(),
+                        "title", contract.getTitle(),
+                        "approvedBy", current.fullName()
+                ));
             } else if (owner != null && !owner.getId().equals(current.userId())) {
                 notificationService.notifyUser(
                         companyId, owner.getId(), "APPROVAL",

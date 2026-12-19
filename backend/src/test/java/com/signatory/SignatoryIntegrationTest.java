@@ -184,6 +184,31 @@ class SignatoryIntegrationTest {
                 .andExpect(jsonPath("$.data.stats.addedLines").value(1))
                 .andExpect(jsonPath("$.data.stats.modifiedLines").value(2));
 
+        // 4b. Full-text search inside extracted document content ("residency" is only inside v2 text)
+        mockMvc.perform(get("/api/v1/contracts")
+                        .param("query", "residency")
+                        .header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.contracts.items[0].id").value(contractId));
+
+        // 4c. Inline document preview
+        mockMvc.perform(get("/api/v1/contracts/" + contractId + "/preview")
+                        .header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.containsString("inline")));
+
+        // 4d. Optimistic locking conflict check (stale version=999 must return 409)
+        mockMvc.perform(put("/api/v1/contracts/" + contractId)
+                        .header("Authorization", "Bearer " + tokenA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "title", "Stale Update Attempt",
+                                "contractType", "MSA",
+                                "contractValue", 48000,
+                                "version", 999
+                        ))))
+                .andExpect(status().isConflict());
+
         // 5. Role management: create VIEWER and verify read-only enforcement
         mockMvc.perform(post("/api/v1/workspace/users")
                         .header("Authorization", "Bearer " + tokenA)
@@ -287,6 +312,92 @@ class SignatoryIntegrationTest {
         mockMvc.perform(get("/api/v1/audit-logs").header("Authorization", "Bearer " + tokenA))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items").isArray());
+
+        // 7b. Verify tamper-evident SHA-256 audit hash chain
+        mockMvc.perform(get("/api/v1/audit-logs/verify").header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.valid").value(true))
+                .andExpect(jsonPath("$.data.checkedCount").isNumber());
+
+        // 7c. Team invitation -> preview -> accept
+        MvcResult invRes = mockMvc.perform(post("/api/v1/workspace/invitations")
+                        .header("Authorization", "Bearer " + tokenA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "email", "invited." + suffix + "@acme-test.com",
+                                "fullName", "Ivy Invited",
+                                "jobTitle", "Counsel",
+                                "role", "LEGAL_MANAGER"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.inviteLinkPreview").isNotEmpty())
+                .andReturn();
+        String inviteLink = objectMapper.readTree(invRes.getResponse().getContentAsString()).get("data").get("inviteLinkPreview").asText();
+        String inviteToken = inviteLink.substring(inviteLink.indexOf("token=") + 6);
+
+        mockMvc.perform(get("/api/v1/auth/invitations/preview").param("token", inviteToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.role").value("LEGAL_MANAGER"));
+
+        mockMvc.perform(post("/api/v1/auth/accept-invitation")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "token", inviteToken,
+                                "password", "InvitePass123!"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.accessToken").isNotEmpty());
+
+        // 7d. Internal token-based e-signature request -> public review -> sign
+        MvcResult sigRes = mockMvc.perform(post("/api/v1/signatures/contracts/" + contractId)
+                        .header("Authorization", "Bearer " + tokenA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "signerName", "Jane Counterparty",
+                                "signerEmail", "jane@northwind.example"
+                        ))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.signingLinkPreview").isNotEmpty())
+                .andReturn();
+        String sigLink = objectMapper.readTree(sigRes.getResponse().getContentAsString()).get("data").get("signingLinkPreview").asText();
+        String sigToken = sigLink.substring(sigLink.indexOf("token=") + 6);
+
+        mockMvc.perform(get("/api/v1/signatures/public/" + sigToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("PENDING"));
+
+        mockMvc.perform(post("/api/v1/signatures/public/" + sigToken + "/sign")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "signedName", "Jane Counterparty",
+                                "note", "Authorized Signatory"
+                        ))))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/v1/signatures").param("status", "SIGNED").header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].signedName").value("Jane Counterparty"));
+
+        // 7e. Integrations status, health, and graceful disabled AI hook
+        mockMvc.perform(get("/api/v1/health"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("UP"));
+
+        mockMvc.perform(get("/api/v1/integrations/status").header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.storageProvider").value("local"))
+                .andExpect(jsonPath("$.data.aiEnabled").value(false));
+
+        mockMvc.perform(post("/api/v1/integrations/contracts/" + contractId + "/analyze")
+                        .header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.executed").value(false));
+
+        // 7f. Forgot password graceful endpoint + change password
+        mockMvc.perform(post("/api/v1/auth/forgot-password")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("email", adminEmailA))))
+                .andExpect(status().isOk());
 
         mockMvc.perform(get("/api/v1/notifications").header("Authorization", "Bearer " + tokenA))
                 .andExpect(status().isOk());

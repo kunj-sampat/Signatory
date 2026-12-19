@@ -135,7 +135,7 @@ export async function renderContractsPage(container, { session, initialFilters =
                     </div>
                     <div class="search-input-wrap">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-                        <input type="search" class="input search-input" id="ctr-search-input" value="${esc(state.query)}" placeholder="Search contracts or counterparties">
+                        <input type="search" class="input search-input" id="ctr-search-input" value="${esc(state.query)}" placeholder="Search titles, numbers, or document text">
                     </div>
                 </div>
 
@@ -349,7 +349,8 @@ export async function openContractFormModal(existingContract, onSaved) {
                     renewalType: fd.get('renewalType'),
                     noticePeriodDays: Number(fd.get('noticePeriodDays') ?? 30),
                     department: fd.get('department') || null,
-                    summary: fd.get('summary') || null
+                    summary: fd.get('summary') || null,
+                    version: c.version ?? null
                 };
 
                 try {
@@ -387,18 +388,55 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
     });
 
     try {
-        const [ctrRes, appRes, obRes, usersRes] = await Promise.all([
+        const [ctrRes, appRes, obRes, sigRes, usersRes] = await Promise.all([
             api.get(`/api/v1/contracts/${contractId}`),
             api.get(`/api/v1/approvals/contracts/${contractId}`),
             api.get(`/api/v1/obligations?contractId=${contractId}&size=50`),
+            api.get(`/api/v1/signatures/contracts/${contractId}`),
             api.getCached('/api/v1/workspace/users/directory', 60000)
         ]);
 
         const c = ctrRes.data;
         const appData = appRes.data;
         const obligations = obRes.data?.obligations?.items || [];
+        const signatures = sigRes.data || [];
         const users = usersRes.data || [];
         let activeTab = 'overview';
+
+        const openDocPreview = async (versionId = null, fileName = 'Document') => {
+            try {
+                const path = versionId
+                    ? `/api/v1/contracts/${c.id}/versions/${versionId}/preview`
+                    : `/api/v1/contracts/${c.id}/preview`;
+                const { blob, filename, contentType } = await api.fetchBlob(path);
+                const isPdf = contentType.includes('pdf') || filename.toLowerCase().endsWith('.pdf');
+                const isText = contentType.startsWith('text/') || /\.(txt|md)$/i.test(filename);
+                const blobUrl = URL.createObjectURL(blob);
+                let textPreview = '';
+                if (isText) {
+                    textPreview = await blob.text();
+                }
+
+                openModal({
+                    title: `Preview · ${filename || fileName}`,
+                    maxWidth: '860px',
+                    bodyHtml: isPdf
+                        ? `<iframe src="${blobUrl}" style="width:100%;height:70vh;border:1px solid var(--border-default);border-radius:var(--radius-md);" title="Document preview"></iframe>`
+                        : isText
+                            ? `<pre style="margin:0;background:var(--bg-subtle);padding:14px;border-radius:var(--radius-md);max-height:70vh;overflow:auto;white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:12.5px;">${esc(textPreview)}</pre>`
+                            : `<div class="empty-state"><h3>Inline preview supports PDF, TXT, and MD files</h3><p>Use Download to view ${esc(filename)} in your desktop editor.</p></div>`,
+                    footerHtml: `<button type="button" class="btn btn-secondary" id="prev-back-btn">Back to contract</button>`,
+                    onMount() {
+                        document.getElementById('prev-back-btn')?.addEventListener('click', () => {
+                            URL.revokeObjectURL(blobUrl);
+                            openContractDetailDrawer(c.id, { canEdit, canArchive, onChanged, onNavigateToCompare });
+                        });
+                    }
+                });
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        };
 
         const renderDrawer = () => {
             const titleEl = document.querySelector('.drawer-panel .modal-title');
@@ -417,17 +455,19 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
                         <span class="fw-600 tabular">${fmtMoney(c.contractValue, c.currency)}</span>
                     </div>
                     <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                        ${c.currentVersionId ? `<button type="button" class="btn btn-secondary btn-sm" id="drw-download-btn">Download v${c.currentVersionNumber}</button>` : ''}
+                        ${c.currentVersionId ? `<button type="button" class="btn btn-secondary btn-sm" id="drw-preview-btn">Preview v${c.currentVersionNumber}</button>` : ''}
+                        ${c.currentVersionId ? `<button type="button" class="btn btn-secondary btn-sm" id="drw-download-btn">Download</button>` : ''}
                         ${canEdit ? `<button type="button" class="btn btn-secondary btn-sm" id="drw-edit-btn">Edit</button>` : ''}
                         ${canArchive && c.status !== 'ARCHIVED' ? `<button type="button" class="btn btn-ghost btn-sm text-red" id="drw-archive-btn">Archive</button>` : ''}
                         ${canArchive && c.status === 'ARCHIVED' ? `<button type="button" class="btn btn-secondary btn-sm" id="drw-restore-btn">Restore</button>` : ''}
                     </div>
                 </div>
 
-                <div class="tabs">
+                <div class="tabs" style="overflow-x:auto;">
                     <button type="button" class="tab-btn ${activeTab === 'overview' ? 'active' : ''}" data-tab="overview">Overview</button>
                     <button type="button" class="tab-btn ${activeTab === 'versions' ? 'active' : ''}" data-tab="versions">Versions (${c.versions.length})</button>
                     <button type="button" class="tab-btn ${activeTab === 'approvals' ? 'active' : ''}" data-tab="approvals">Approvals (${appData.approvals.length})</button>
+                    <button type="button" class="tab-btn ${activeTab === 'signatures' ? 'active' : ''}" data-tab="signatures">Signatures (${signatures.length})</button>
                     <button type="button" class="tab-btn ${activeTab === 'obligations' ? 'active' : ''}" data-tab="obligations">Obligations (${obligations.length})</button>
                 </div>
 
@@ -437,6 +477,8 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
             body.querySelectorAll('.tab-btn').forEach(btn => {
                 btn.addEventListener('click', () => { activeTab = btn.dataset.tab; renderTabContent(); body.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === activeTab)); });
             });
+
+            document.getElementById('drw-preview-btn')?.addEventListener('click', () => openDocPreview(null, c.contractNumber));
 
             document.getElementById('drw-download-btn')?.addEventListener('click', async () => {
                 try {
@@ -490,7 +532,25 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
                         <div class="muted" style="font-size:12px;margin-bottom:4px;">Summary &amp; Key Terms</div>
                         <div style="background:var(--bg-subtle);border-radius:var(--radius-md);padding:12px;font-size:13px;white-space:pre-wrap;">${esc(c.summary || 'No summary recorded.')}</div>
                     </div>
+                    <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border-subtle);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                        <span class="muted" style="font-size:12px;">Optional Ollama AI Review (requires AI_ENABLED=true)</span>
+                        <button type="button" class="btn btn-secondary btn-sm" id="drw-ai-analyze-btn">Run AI clause check</button>
+                    </div>
+                    <div id="drw-ai-result" style="margin-top:10px;"></div>
                 `;
+                document.getElementById('drw-ai-analyze-btn')?.addEventListener('click', async () => {
+                    const out = document.getElementById('drw-ai-result');
+                    out.innerHTML = `<div class="spinner"></div>`;
+                    try {
+                        const aiRes = await api.post(`/api/v1/integrations/contracts/${c.id}/analyze`);
+                        const r = aiRes.data;
+                        out.innerHTML = r.executed
+                            ? `<div class="info-banner"><div class="info-banner-title">Ollama (${esc(r.model)})</div><div style="white-space:pre-wrap;">${esc(r.summary)}</div></div>`
+                            : `<div class="info-banner">${esc(r.message)}</div>`;
+                    } catch (err) {
+                        out.innerHTML = `<div class="text-red">${esc(err.message)}</div>`;
+                    }
+                });
             } else if (activeTab === 'versions') {
                 panel.innerHTML = `
                     ${canEdit ? `
@@ -515,7 +575,10 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
                                 <div class="muted" style="font-size:12px;">${fmtBytes(v.fileSizeBytes)} &middot; Uploaded by ${esc(v.uploadedByName)} &middot; ${fmtDateTime(v.createdAt)}</div>
                                 ${v.changeSummary ? `<div style="font-size:12.5px;margin-top:2px;">${esc(v.changeSummary)}</div>` : ''}
                             </div>
-                            <button type="button" class="btn btn-secondary btn-sm dl-ver-btn" data-vid="${esc(v.id)}" data-name="${esc(v.fileName)}">Download</button>
+                            <div style="display:flex;gap:6px;">
+                                <button type="button" class="btn btn-secondary btn-sm prev-ver-btn" data-vid="${esc(v.id)}" data-name="${esc(v.fileName)}">Preview</button>
+                                <button type="button" class="btn btn-secondary btn-sm dl-ver-btn" data-vid="${esc(v.id)}" data-name="${esc(v.fileName)}">Download</button>
+                            </div>
                         </div>
                     `).join('') : `<div class="empty-state">No document versions uploaded yet.</div>`}
                 `;
@@ -535,6 +598,10 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
                     } catch (err) {
                         showToast(err.message, 'error');
                     }
+                });
+
+                panel.querySelectorAll('.prev-ver-btn').forEach(btn => {
+                    btn.addEventListener('click', () => openDocPreview(btn.dataset.vid, btn.dataset.name));
                 });
 
                 panel.querySelectorAll('.dl-ver-btn').forEach(btn => {
@@ -647,6 +714,67 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
                     } catch (err) {
                         showToast(err.message, 'error');
                     }
+                });
+            } else if (activeTab === 'signatures') {
+                panel.innerHTML = `
+                    ${canEdit ? `
+                        <form id="drw-sig-form" style="border:1px solid var(--border-default);border-radius:var(--radius-md);padding:12px;margin-bottom:14px;">
+                            <div class="fw-600" style="font-size:13px;margin-bottom:8px;">Request e-signature</div>
+                            <div class="form-grid">
+                                <div class="form-field"><input name="signerName" class="input" required placeholder="Signer full name"></div>
+                                <div class="form-field"><input type="email" name="signerEmail" class="input" required placeholder="signer@company.com"></div>
+                            </div>
+                            <button type="submit" class="btn btn-primary btn-sm" style="margin-top:8px;">Send signature request</button>
+                        </form>
+                        <div id="drw-sig-link-box" style="margin-bottom:12px;"></div>
+                    ` : ''}
+                    ${signatures.length ? signatures.map(s => `
+                        <div style="padding:10px 0;border-bottom:1px solid var(--border-subtle);display:flex;justify-content:space-between;align-items:center;gap:10px;">
+                            <div>
+                                <div class="fw-500">${esc(s.signerName)} (${esc(s.signerEmail)}) &middot; ${statusPill(s.status)}</div>
+                                <div class="muted" style="font-size:12px;">${s.signedAt ? 'Signed ' + fmtDateTime(s.signedAt) : 'Expires ' + fmtDateTime(s.expiresAt)}${s.signatureNote ? ` &middot; "${esc(s.signatureNote)}"` : ''}</div>
+                            </div>
+                            ${s.status === 'PENDING' && canEdit ? `<button type="button" class="btn btn-ghost btn-sm text-red drw-cancel-sig" data-sid="${esc(s.id)}">Cancel</button>` : ''}
+                        </div>
+                    `).join('') : '<div class="muted">No e-signature requests sent for this contract yet.</div>'}
+                `;
+
+                document.getElementById('drw-sig-form')?.addEventListener('submit', async (e) => {
+                    e.preventDefault();
+                    const fd = new FormData(e.target);
+                    try {
+                        const res = await api.post(`/api/v1/signatures/contracts/${c.id}`, {
+                            signerName: fd.get('signerName'),
+                            signerEmail: fd.get('signerEmail')
+                        });
+                        showToast('Signature request created', 'success');
+                        const previewUrl = res.data?.signingLinkPreview;
+                        if (previewUrl) {
+                            const box = document.getElementById('drw-sig-link-box');
+                            box.innerHTML = `
+                                <div class="info-banner" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                                    <span>Local signing link (SMTP off): <a href="${esc(previewUrl)}" target="_blank" style="text-decoration:underline;">Open signing page</a></span>
+                                    <button type="button" class="btn btn-secondary btn-sm" id="copy-sig-link-btn">Copy link</button>
+                                </div>
+                            `;
+                            document.getElementById('copy-sig-link-btn')?.addEventListener('click', () => {
+                                navigator.clipboard?.writeText(previewUrl);
+                                showToast('Signing link copied', 'success');
+                            });
+                        } else {
+                            openContractDetailDrawer(c.id, { canEdit, canArchive, onChanged, onNavigateToCompare });
+                        }
+                    } catch (err) {
+                        showToast(err.message, 'error');
+                    }
+                });
+
+                panel.querySelectorAll('.drw-cancel-sig').forEach(btn => {
+                    btn.addEventListener('click', async () => {
+                        await api.post(`/api/v1/signatures/${btn.dataset.sid}/cancel`);
+                        showToast('Signature request cancelled');
+                        openContractDetailDrawer(c.id, { canEdit, canArchive, onChanged, onNavigateToCompare });
+                    });
                 });
             } else if (activeTab === 'obligations') {
                 panel.innerHTML = `

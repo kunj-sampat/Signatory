@@ -2,36 +2,57 @@
 
 **Every agreement. Every obligation. Always in control.**
 
+Signatory is a multi-tenant Contract Lifecycle Management (CLM) SaaS built with Java 21, Spring Boot 3.4, PostgreSQL (Neon-ready with Flyway), and a lightweight HTML5 / CSS / ES-Modules frontend.
+
+## Core Capabilities
+
+- **Authentication & Security:** Workspace registration, email verification, JWT + rotating refresh tokens, forgot/reset password, authenticated password change, brute-force account lockout, sliding-window rate limiting, and CSP / security headers.
+- **Company Workspaces & RBAC:** Tenant-isolated workspaces (`company_id` enforced on every query), 5 roles (`ADMIN`, `LEGAL_MANAGER`, `APPROVER`, `EMPLOYEE`, `VIEWER`), email-based team invitations, and saved sidebar views.
+- **Contract Register & Versioning:** Create, edit (with optimistic locking), search (full-text search across metadata **and** extracted PDF/DOCX/TXT/MD document text), filter, paginate, upload new versions with SHA-256 checksums, inline document preview, download, and archive/restore.
+- **Contract Comparison:** Side-by-side line diff and metadata comparison between contract versions or across two agreements.
+- **Approvals & Internal E-Signatures:** Sequential/parallel approval assignment, approve/reject with comments, immutable approval history, plus token-based internal/external e-signature requests with a dedicated public signing page.
+- **Obligations & Renewals:** Assign deliverables/SLAs with progress tracking, automatic overdue detection, notice-period tracking, renewal workflows, and deduplicated scheduled reminders.
+- **Compliance & Intelligence:** Tamper-evident SHA-256 hash-chained audit logs with cryptographic chain verification, in-app notification centre, portfolio analytics, and CSV export.
+- **Pluggable Infrastructure & Phase 2 Hooks:** Storage abstraction (`local` disk default, ready for Cloudflare R2 / AWS S3), graceful SMTP fallback (`storage/mail-outbox.log`), and disabled-by-default integration points for Ollama AI and n8n webhooks.
+
 ## Project Structure
 
-- `backend/` — Java 21 + Spring Boot 3.4 REST API, Flyway PostgreSQL migrations, JWT + RBAC security, rate limiting, Apache PDFBox / POI text extraction, `java-diff-utils` contract comparison, and Spring Mail notifications.
-- `frontend/` — Standalone HTML5, modular CSS, and ES Modules JavaScript enterprise SPA (`frontend/server.js` serves static files and proxies `/api/*` to the backend).
+- `backend/` — Java 21 + Spring Boot 3.4 REST API, Flyway migrations (`V1`–`V3`), JPA + PostgreSQL.
+- `frontend/` — Standalone HTML5, modular CSS, and ES Modules SPA served by `frontend/server.js` (with gzip compression, CSP headers, and `/api/*` reverse proxy).
 
-## Prerequisites
+## Demo Workspace Credentials
 
-- Java 21 & Maven 3.9+
-- PostgreSQL 17 (database `signatory` created)
-- Node.js 20+ (to run `frontend/server.js`)
+When `DEMO_SEED_ENABLED=true`, Signatory automatically seeds the **Northbridge Holdings** demo workspace on startup:
 
-## Configuration & Startup
+| Role | Email | Password |
+|---|---|---|
+| Admin | `admin@signatory.demo` | `SignatoryDemo!1` |
+| Legal Manager | `legal@signatory.demo` | `SignatoryDemo!1` |
+| Approver | `approver@signatory.demo` | `SignatoryDemo!1` |
+| Employee | `employee@signatory.demo` | `SignatoryDemo!1` |
+| Viewer | `viewer@signatory.demo` | `SignatoryDemo!1` |
 
-### 1. Database
-Create the PostgreSQL database `signatory`:
-```sql
-CREATE DATABASE signatory;
-```
-Flyway automatically applies `backend/src/main/resources/db/migration/V1__init_schema.sql` on startup.
+## Quick Start
 
-### 2. Backend (`backend/`)
-Copy `backend/.env.example` to `backend/.env` and fill in your PostgreSQL connection details (local PostgreSQL or Neon). Spring Boot loads `backend/.env` automatically on startup:
+### 1. Configure Environment
+Copy `backend/.env.example` to `backend/.env` and set your PostgreSQL connection (`DB_URL`, `DB_USERNAME`, `DB_PASSWORD`). Spring Boot loads `backend/.env` automatically on startup.
+
+### 2. Start Backend (`backend/`)
 ```powershell
 cd backend
 mvn spring-boot:run
 ```
 
-### 3. Frontend (`frontend/`)
+### 3. Start Frontend (`frontend/`)
 ```powershell
 cd frontend
 node server.js
 ```
+
 Open `http://localhost:3000`.
+
+### 4. Run Tests
+```powershell
+cd backend
+mvn test
+```

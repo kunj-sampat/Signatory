@@ -282,8 +282,45 @@ class SignatoryIntegrationTest {
 
         MvcResult csvRes = mockMvc.perform(get("/api/v1/analytics/export.csv").header("Authorization", "Bearer " + tokenA))
                 .andExpect(status().isOk())
+                .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("=?UTF-8"))))
+                .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.containsString("signatory-contracts-export-")))
                 .andReturn();
+        byte[] csvBytes = csvRes.getResponse().getContentAsByteArray();
+        assertThat(csvBytes[0]).isEqualTo((byte) 0xEF);
+        assertThat(csvBytes[1]).isEqualTo((byte) 0xBB);
+        assertThat(csvBytes[2]).isEqualTo((byte) 0xBF);
         assertThat(csvRes.getResponse().getContentAsString()).contains("Cloud Services Master Agreement");
+
+        // Branded Excel (.xlsx) exports across modules
+        for (String xlsxPath : new String[]{
+                "/api/v1/analytics/export.xlsx",
+                "/api/v1/analytics/report.xlsx",
+                "/api/v1/obligations/export.xlsx",
+                "/api/v1/renewals/export.xlsx",
+                "/api/v1/audit-logs/export.xlsx"
+        }) {
+            MvcResult xRes = mockMvc.perform(get(xlsxPath).header("Authorization", "Bearer " + tokenA))
+                    .andExpect(status().isOk())
+                    .andExpect(header().string("Content-Disposition", org.hamcrest.Matchers.containsString(".xlsx")))
+                    .andReturn();
+            byte[] xBytes = xRes.getResponse().getContentAsByteArray();
+            assertThat(xBytes.length).isGreaterThan(1000);
+            assertThat(xBytes[0]).isEqualTo((byte) 'P');
+            assertThat(xBytes[1]).isEqualTo((byte) 'K');
+        }
+
+        // Chatbot graceful fallback when AI_ENABLED=false
+        mockMvc.perform(get("/api/v1/chat/status").header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.configured").value(false));
+
+        mockMvc.perform(post("/api/v1/chat/ask")
+                        .header("Authorization", "Bearer " + tokenA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("message", "Which contracts expire this month?"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.configured").value(false))
+                .andExpect(jsonPath("$.data.statusNote").value("AI_NOT_CONFIGURED"));
 
         mockMvc.perform(get("/api/v1/contracts").header("Authorization", "Bearer " + tokenA))
                 .andExpect(status().isOk())

@@ -1,9 +1,9 @@
 package com.signatory.contract;
 
 import com.signatory.common.ApiResponse;
+import com.signatory.common.DownloadHeaderUtil;
 import jakarta.validation.Valid;
 import org.springframework.core.io.Resource;
-import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -11,7 +11,6 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
 
@@ -140,22 +139,16 @@ public class ContractController {
     }
 
     private ResponseEntity<Resource> buildDownloadResponse(ContractService.DownloadPayload payload) {
-        ContentDisposition disposition = ContentDisposition.attachment()
-                .filename(payload.fileName(), StandardCharsets.UTF_8)
-                .build();
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
+                .header(HttpHeaders.CONTENT_DISPOSITION, DownloadHeaderUtil.contentDisposition("attachment", payload.fileName()))
                 .header("X-Content-Type-Options", "nosniff")
                 .contentType(MediaType.parseMediaType(payload.mimeType()))
                 .body(payload.resource());
     }
 
     private ResponseEntity<Resource> buildInlineResponse(ContractService.PreviewPayload payload) {
-        ContentDisposition disposition = ContentDisposition.inline()
-                .filename(payload.fileName(), StandardCharsets.UTF_8)
-                .build();
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
+                .header(HttpHeaders.CONTENT_DISPOSITION, DownloadHeaderUtil.contentDisposition("inline", payload.fileName()))
                 .header("X-Content-Type-Options", "nosniff")
                 .contentType(MediaType.parseMediaType(payload.mimeType()))
                 .body(payload.resource());

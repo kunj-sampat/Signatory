@@ -15,10 +15,11 @@ const MIME_TYPES = {
     '.json': 'application/json; charset=utf-8',
     '.svg': 'image/svg+xml',
     '.png': 'image/png',
-    '.ico': 'image/x-icon'
+    '.ico': 'image/x-icon',
+    '.webmanifest': 'application/manifest+json'
 };
 
-const COMPRESSIBLE = new Set(['.html', '.css', '.js', '.json', '.svg']);
+const COMPRESSIBLE = new Set(['.html', '.css', '.js', '.json', '.svg', '.webmanifest']);
 
 const CSP_HEADER = [
     "default-src 'self'",
@@ -41,6 +42,51 @@ function applySecurityHeaders(headers) {
     headers['Referrer-Policy'] = 'strict-origin-when-cross-origin';
     headers['Permissions-Policy'] = 'camera=(), microphone=(), geolocation=()';
     return headers;
+}
+
+const NO_CACHE_EXTS = new Set(['.html', '.js', '.css', '.json', '.webmanifest']);
+
+function cacheControlFor(ext) {
+    if (NO_CACHE_EXTS.has(ext)) {
+        return 'no-cache, must-revalidate';
+    }
+    return 'public, max-age=300, must-revalidate';
+}
+
+function serveStaticFile(req, res, target, stats) {
+    const ext = path.extname(target).toLowerCase();
+    const etag = `W/"${stats.size}-${Math.trunc(stats.mtimeMs)}"`;
+    const lastModified = stats.mtime.toUTCString();
+
+    const headers = applySecurityHeaders({
+        'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+        'Cache-Control': cacheControlFor(ext),
+        'ETag': etag,
+        'Last-Modified': lastModified,
+        'Vary': 'Accept-Encoding'
+    });
+
+    const ifNoneMatch = req.headers['if-none-match'];
+    const ifModifiedSince = req.headers['if-modified-since'];
+    if (ifNoneMatch === etag || (!ifNoneMatch && ifModifiedSince && Date.parse(ifModifiedSince) >= Math.floor(stats.mtimeMs / 1000) * 1000)) {
+        res.writeHead(304, headers);
+        res.end();
+        return;
+    }
+
+    const acceptEncoding = String(req.headers['accept-encoding'] || '');
+    const useGzip = COMPRESSIBLE.has(ext) && acceptEncoding.includes('gzip');
+    if (useGzip) {
+        headers['Content-Encoding'] = 'gzip';
+        res.writeHead(200, headers);
+        if (req.method === 'HEAD') { res.end(); return; }
+        fs.createReadStream(target).pipe(zlib.createGzip()).pipe(res);
+    } else {
+        headers['Content-Length'] = stats.size;
+        res.writeHead(200, headers);
+        if (req.method === 'HEAD') { res.end(); return; }
+        fs.createReadStream(target).pipe(res);
+    }
 }
 
 const server = http.createServer((req, res) => {
@@ -78,24 +124,19 @@ const server = http.createServer((req, res) => {
     }
 
     fs.stat(filePath, (err, stats) => {
-        const target = (!err && stats.isFile()) ? filePath : path.join(ROOT, 'index.html');
-        const ext = path.extname(target).toLowerCase();
-        const headers = applySecurityHeaders({
-            'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-            'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
-            'Vary': 'Accept-Encoding'
-        });
-
-        const acceptEncoding = String(req.headers['accept-encoding'] || '');
-        const useGzip = COMPRESSIBLE.has(ext) && acceptEncoding.includes('gzip');
-        if (useGzip) {
-            headers['Content-Encoding'] = 'gzip';
-            res.writeHead(200, headers);
-            fs.createReadStream(target).pipe(zlib.createGzip()).pipe(res);
-        } else {
-            res.writeHead(200, headers);
-            fs.createReadStream(target).pipe(res);
+        if (!err && stats.isFile()) {
+            serveStaticFile(req, res, filePath, stats);
+            return;
         }
+        const fallback = path.join(ROOT, 'index.html');
+        fs.stat(fallback, (fbErr, fbStats) => {
+            if (fbErr || !fbStats.isFile()) {
+                res.writeHead(404, applySecurityHeaders({ 'Content-Type': 'text/plain' }));
+                res.end('Not found');
+                return;
+            }
+            serveStaticFile(req, res, fallback, fbStats);
+        });
     });
 });
 

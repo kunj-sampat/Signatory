@@ -15,6 +15,7 @@ export async function renderDashboardPage(container, { session, onNavigate, onOp
             </div>
             <div class="header-actions">
                 <button type="button" class="btn btn-secondary" id="dash-export-btn">Export CSV</button>
+                <button type="button" class="btn btn-secondary" id="dash-export-xlsx-btn">Export Excel</button>
             </div>
         </div>
         <div class="kpi-strip">${Array.from({ length: 5 }).map(() => `<div class="kpi-card skeleton" style="height:106px;"></div>`).join('')}</div>
@@ -135,6 +136,7 @@ export async function renderDashboardPage(container, { session, onNavigate, onOp
                 </div>
                 <div class="header-actions">
                     <button type="button" class="btn btn-secondary" id="dash-export-btn">Export CSV</button>
+                    <button type="button" class="btn btn-secondary" id="dash-export-xlsx-btn">Export Excel</button>
                 </div>
             </div>
 
@@ -282,8 +284,16 @@ export async function renderDashboardPage(container, { session, onNavigate, onOp
         document.getElementById('open-renewals-btn')?.addEventListener('click', () => onNavigate('renewals'));
         document.getElementById('dash-export-btn')?.addEventListener('click', async () => {
             try {
-                await api.download('/api/v1/analytics/export.csv', 'signatory-contracts.csv');
-                showToast('Contracts exported', 'success');
+                await api.download('/api/v1/analytics/export.csv', 'signatory-contracts-export.csv');
+                showToast('Contracts CSV exported', 'success');
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        });
+        document.getElementById('dash-export-xlsx-btn')?.addEventListener('click', async () => {
+            try {
+                await api.download('/api/v1/analytics/export.xlsx', 'signatory-contracts-report.xlsx');
+                showToast('Excel report exported', 'success');
             } catch (err) {
                 showToast(err.message, 'error');
             }

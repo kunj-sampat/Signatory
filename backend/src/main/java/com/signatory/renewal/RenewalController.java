@@ -1,20 +1,30 @@
 package com.signatory.renewal;
 
+import com.signatory.analytics.ExcelExportService;
 import com.signatory.common.ApiResponse;
+import com.signatory.common.DownloadHeaderUtil;
 import com.signatory.security.SecurityUtils;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.time.LocalDate;
 import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/v1/renewals")
 public class RenewalController {
 
-    private final RenewalService renewalService;
+    private static final String XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
-    public RenewalController(RenewalService renewalService) {
+    private final RenewalService renewalService;
+    private final ExcelExportService excelExportService;
+
+    public RenewalController(RenewalService renewalService, ExcelExportService excelExportService) {
         this.renewalService = renewalService;
+        this.excelExportService = excelExportService;
     }
 
     @GetMapping
@@ -41,5 +51,19 @@ public class RenewalController {
         SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER");
         renewalService.processDailyLifecycleAndReminders();
         return ApiResponse.message("Renewal and obligation lifecycle checks completed.");
+    }
+
+    @GetMapping("/export.xlsx")
+    public ResponseEntity<byte[]> exportXlsx(
+            @RequestParam(defaultValue = "ALL") String window,
+            @RequestParam(required = false) String query
+    ) {
+        byte[] xlsx = excelExportService.exportRenewalsWorkbook(window, query);
+        String filename = "signatory-renewals-report-" + LocalDate.now() + ".xlsx";
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, DownloadHeaderUtil.contentDisposition("attachment", filename))
+                .header("X-Content-Type-Options", "nosniff")
+                .contentType(MediaType.parseMediaType(XLSX_MIME))
+                .body(xlsx);
     }
 }

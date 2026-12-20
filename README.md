@@ -12,8 +12,9 @@ Signatory is a multi-tenant Contract Lifecycle Management (CLM) SaaS built with 
 - **Contract Comparison:** Side-by-side line diff and metadata comparison between contract versions or across two agreements.
 - **Approvals & Internal E-Signatures:** Sequential/parallel approval assignment, approve/reject with comments, immutable approval history, plus token-based internal/external e-signature requests with a dedicated public signing page.
 - **Obligations & Renewals:** Assign deliverables/SLAs with progress tracking, automatic overdue detection, notice-period tracking, renewal workflows, and deduplicated scheduled reminders.
-- **Compliance & Intelligence:** Tamper-evident SHA-256 hash-chained audit logs with cryptographic chain verification, in-app notification centre, portfolio analytics, and CSV export.
-- **Pluggable Infrastructure & Phase 2 Hooks:** Storage abstraction (`local` disk default, ready for Cloudflare R2 / AWS S3), graceful SMTP fallback (`storage/mail-outbox.log`), and disabled-by-default integration points for Ollama AI and n8n webhooks.
+- **Compliance & Intelligence:** Tamper-evident SHA-256 hash-chained audit logs with cryptographic chain verification, in-app notification centre, portfolio analytics, UTF-8 BOM CSV exports, and branded executive Excel (`.xlsx`) reports (logo, styled headers, banded rows, formatted currency/status cells, totals, frozen header, auto-filter, landscape print watermark & page footers).
+- **Landing Page & Signatory Assistant:** Public product landing page before sign-in, InvoiceMate-inspired framed workspace spacing, smooth accessible transitions, and a floating Signatory Assistant chatbot UI with graceful offline fallback.
+- **Pluggable Infrastructure & Phase 2 Hooks:** Storage abstraction (`local` disk default, ready for Cloudflare R2 / AWS S3), graceful SMTP fallback (`storage/mail-outbox.log`), and disabled-by-default integration points for Ollama AI (`/api/v1/chat/ask`, `/api/v1/integrations/contracts/{id}/analyze`) and n8n webhooks.
 
 ## Project Structure
 
@@ -55,4 +56,12 @@ Open `http://localhost:3000`.
 ```powershell
 cd backend
 mvn test
+```
+
+### 5. Enabling the Signatory AI Chatbot (Ollama) Later
+Paste these values into `backend/.env` and restart the backend:
+```properties
+AI_ENABLED=true
+OLLAMA_BASE_URL=http://localhost:11434
+OLLAMA_MODEL=llama3.1
 ```

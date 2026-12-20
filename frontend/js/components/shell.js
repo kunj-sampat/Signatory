@@ -38,7 +38,7 @@ export function renderShell({ route, session, savedViews = [], unreadCount = 0, 
             <aside class="sidebar" id="app-sidebar">
                 <div class="workspace-switcher" id="workspace-switcher-btn" title="${esc(user.email || '')}">
                     <span class="workspace-brand">
-                        <span class="brand-mark">S</span>
+                        <img src="/assets/logo-mark.svg" alt="Signatory" class="brand-mark-img">
                         <span class="brand-name">${esc(companyName)}</span>
                     </span>
                     <span class="muted" style="font-size:12px;">&#8964;</span>

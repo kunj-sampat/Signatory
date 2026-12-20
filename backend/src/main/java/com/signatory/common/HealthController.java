@@ -27,6 +27,7 @@ public class HealthController {
                 "status", "UP",
                 "service", "signatory-backend",
                 "demoEnabled", properties.demo().seedEnabled(),
+                "aiEnabled", properties.ai().enabled(),
                 "timestamp", Instant.now().toString()
         );
     }

@@ -208,9 +208,19 @@ public class EmailService {
 
     private String wrapTemplate(String heading, String innerHtml) {
         return """
-                <div style="background:#f7f7f5;padding:32px 16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#171717;">
-                  <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e5e5e2;border-radius:10px;padding:28px;">
-                    <div style="font-size:13px;font-weight:600;color:#525252;margin-bottom:16px;">SIGNATORY &middot; %s</div>
+                <div style="background:#f3f3f1;padding:32px 16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#171717;">
+                  <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e2e2df;border-radius:12px;padding:28px;">
+                    <table style="width:100%%;border-collapse:collapse;margin-bottom:18px;">
+                      <tr>
+                        <td style="width:34px;vertical-align:middle;">
+                          <div style="width:28px;height:28px;border-radius:7px;background:#171717;color:#ffffff;font-weight:700;font-size:15px;line-height:28px;text-align:center;">S</div>
+                        </td>
+                        <td style="vertical-align:middle;">
+                          <span style="font-size:16px;font-weight:700;letter-spacing:-0.02em;color:#171717;">Signatory</span>
+                          <span style="font-size:12px;color:#737373;margin-left:8px;">&middot; %s</span>
+                        </td>
+                      </tr>
+                    </table>
                     <div style="font-size:15px;line-height:1.6;">%s</div>
                     <hr style="border:none;border-top:1px solid #ecece9;margin:24px 0 16px;"/>
                     <div style="font-size:12px;color:#737373;">Every agreement. Every obligation. Always in control.</div>

@@ -1,6 +1,8 @@
 import { api } from './api.js';
 import { renderShell, bindShellEvents, openQuickSearchModal } from './components/shell.js';
 import { showToast } from './components/toast.js';
+import { mountChatbot, unmountChatbot } from './components/chatbot.js';
+import { renderLandingPage } from './pages/landing.js';
 import { renderAuthPage } from './pages/auth.js';
 import { renderDashboardPage } from './pages/dashboard.js';
 import { renderContractsPage, openContractDetailDrawer } from './pages/contracts.js';
@@ -21,7 +23,7 @@ const VALID_ROUTES = new Set([
 
 const appState = {
     route: 'today',
-    authMode: 'login',
+    authMode: 'landing',
     authToken: '',
     savedViews: [],
     unreadCount: 0,
@@ -40,6 +42,7 @@ function parseHash() {
 }
 
 api.onAuthExpired = () => {
+    unmountChatbot();
     showToast('Session expired. Please sign in again.', 'error');
     boot();
 };
@@ -54,20 +57,27 @@ document.addEventListener('keydown', (e) => {
 window.addEventListener('hashchange', () => {
     const { path, params } = parseHash();
     if (path === 'sign') {
+        unmountChatbot();
         renderPublicSignPage(root, { token: params.get('token') || '', onDone: () => { window.location.hash = 'today'; boot(); } });
         return;
     }
     if (['reset-password', 'accept-invite', 'forgot-password', 'login', 'register', 'verify-pending'].includes(path)) {
+        unmountChatbot();
         appState.authMode = path;
         appState.authToken = params.get('token') || '';
         renderAuth();
         return;
     }
-    if (api.isAuthenticated()) {
-        if (VALID_ROUTES.has(path) && path !== appState.route) {
-            appState.route = path;
-            renderWorkspace();
+    if (!api.isAuthenticated()) {
+        unmountChatbot();
+        if (!path || path === 'landing') {
+            renderLanding();
         }
+        return;
+    }
+    if (VALID_ROUTES.has(path) && path !== appState.route) {
+        appState.route = path;
+        renderWorkspace();
     }
 });
 
@@ -122,17 +132,42 @@ async function handleLogout() {
         await api.post('/api/v1/auth/logout', { refreshToken: api.session?.refreshToken });
     } catch { /* ignore */ }
     api.clearSession();
-    appState.authMode = 'login';
+    unmountChatbot();
+    appState.authMode = 'landing';
     appState.authToken = '';
-    window.location.hash = 'login';
-    renderAuth();
+    window.location.hash = '';
+    renderLanding();
+}
+
+function renderLanding() {
+    unmountChatbot();
+    renderLandingPage(root, {
+        onNavigateAuth: (mode) => {
+            appState.authMode = mode;
+            appState.authToken = '';
+            window.location.hash = mode;
+            renderAuth();
+        }
+    });
 }
 
 function renderAuth() {
+    unmountChatbot();
+    if (appState.authMode === 'landing') {
+        window.location.hash = '';
+        renderLanding();
+        return;
+    }
     renderAuthPage(root, {
         mode: appState.authMode,
         token: appState.authToken,
         onSwitchMode: (nextMode) => {
+            if (nextMode === 'landing') {
+                appState.authMode = 'landing';
+                window.location.hash = '';
+                renderLanding();
+                return;
+            }
             appState.authMode = nextMode;
             appState.authToken = '';
             window.location.hash = nextMode;
@@ -142,7 +177,7 @@ function renderAuth() {
             appState.route = 'today';
             window.location.hash = 'today';
             await fetchShellMetadata();
-            renderWorkspace();
+            await renderWorkspace();
         }
     });
 }
@@ -176,6 +211,8 @@ async function renderWorkspace() {
             renderWorkspace();
         }
     });
+
+    mountChatbot();
 
     const pageEl = document.getElementById('page-content');
     const ctx = {
@@ -242,6 +279,7 @@ async function boot() {
     const { path, params } = parseHash();
 
     if (path === 'sign') {
+        unmountChatbot();
         renderPublicSignPage(root, { token: params.get('token') || '', onDone: () => { window.location.hash = 'today'; boot(); } });
         return;
     }
@@ -254,8 +292,13 @@ async function boot() {
     }
 
     if (!api.isAuthenticated()) {
-        appState.authMode = ['register', 'verify-pending', 'forgot-password'].includes(path) ? path : 'login';
-        renderAuth();
+        if (['register', 'verify-pending', 'forgot-password', 'login'].includes(path)) {
+            appState.authMode = path;
+            renderAuth();
+        } else {
+            appState.authMode = 'landing';
+            renderLanding();
+        }
         return;
     }
 
@@ -269,7 +312,7 @@ async function boot() {
         await renderWorkspace();
     } catch {
         api.clearSession();
-        renderAuth();
+        renderLanding();
     }
 }
 

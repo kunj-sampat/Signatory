@@ -3,6 +3,7 @@ import { esc, fmtBytes, fmtCompactMoney, fmtDate, fmtDateTime, fmtMoney, statusP
 import { renderKpiStrip } from '../components/kpiStrip.js';
 import { openDrawer, openModal, closeOverlay } from '../components/modal.js';
 import { showToast } from '../components/toast.js';
+import { setChatbotContractContext } from '../components/chatbot.js';
 
 export async function renderContractsPage(container, { session, initialFilters = {}, onNavigateToCompare }) {
     const user = session?.user || {};
@@ -113,6 +114,7 @@ export async function renderContractsPage(container, { session, initialFilters =
                 </div>
                 <div class="header-actions">
                     <button type="button" class="btn btn-secondary" id="ctr-export-btn">Export CSV</button>
+                    <button type="button" class="btn btn-secondary" id="ctr-export-xlsx-btn">Export Excel</button>
                     ${canEdit ? `<button type="button" class="btn btn-primary" id="ctr-add-btn">+ Add contract</button>` : ''}
                 </div>
             </div>
@@ -214,8 +216,20 @@ export async function renderContractsPage(container, { session, initialFilters =
         document.getElementById('ctr-add-btn')?.addEventListener('click', () => openContractFormModal(null, load));
         document.getElementById('ctr-export-btn')?.addEventListener('click', async () => {
             try {
-                await api.download('/api/v1/analytics/export.csv', 'signatory-contracts.csv');
+                await api.download('/api/v1/analytics/export.csv', 'signatory-contracts-export.csv');
                 showToast('CSV exported', 'success');
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        });
+        document.getElementById('ctr-export-xlsx-btn')?.addEventListener('click', async () => {
+            const p = new URLSearchParams();
+            if (state.status) p.set('status', state.status);
+            if (state.missingData) p.set('missingData', 'true');
+            if (state.query) p.set('query', state.query);
+            try {
+                await api.download(`/api/v1/analytics/export.xlsx?${p.toString()}`, 'signatory-contracts-report.xlsx');
+                showToast('Excel report exported', 'success');
             } catch (err) {
                 showToast(err.message, 'error');
             }
@@ -397,6 +411,7 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
         ]);
 
         const c = ctrRes.data;
+        setChatbotContractContext(c.id, `${c.contractNumber} — ${c.title}`);
         const appData = appRes.data;
         const obligations = obRes.data?.obligations?.items || [];
         const signatures = sigRes.data || [];

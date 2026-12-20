@@ -42,6 +42,7 @@ export async function renderRenewalsPage(container, { session, onOpenContract })
                     <p class="page-subtitle">Monitor contract expiry dates, notice period deadlines, and trigger timely renewals.</p>
                 </div>
                 <div class="header-actions">
+                    <button type="button" class="btn btn-secondary" id="ren-export-xlsx-btn">Export Excel</button>
                     ${canSweep ? `<button type="button" class="btn btn-secondary" id="ren-sweep-btn">Run reminder check</button>` : ''}
                 </div>
             </div>
@@ -125,6 +126,16 @@ export async function renderRenewalsPage(container, { session, onOpenContract })
         document.getElementById('ren-search')?.addEventListener('input', debounce((e) => { state.query = e.target.value; state.page = 0; load(); }, 260));
         document.getElementById('ren-prev')?.addEventListener('click', () => { state.page = Math.max(0, state.page - 1); load(); });
         document.getElementById('ren-next')?.addEventListener('click', () => { state.page += 1; load(); });
+        document.getElementById('ren-export-xlsx-btn')?.addEventListener('click', async () => {
+            const p = new URLSearchParams({ window: state.window });
+            if (state.query) p.set('query', state.query);
+            try {
+                await api.download(`/api/v1/renewals/export.xlsx?${p.toString()}`, 'signatory-renewals-report.xlsx');
+                showToast('Excel report exported', 'success');
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        });
         document.getElementById('ren-sweep-btn')?.addEventListener('click', async () => {
             try {
                 const res = await api.post('/api/v1/renewals/run-checks');

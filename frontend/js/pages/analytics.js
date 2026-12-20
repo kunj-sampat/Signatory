@@ -22,7 +22,8 @@ export async function renderAnalyticsPage(container, { session }) {
                     <p class="page-subtitle">Portfolio value distribution, renewal exposure forecast, and obligation compliance metrics.</p>
                 </div>
                 <div class="header-actions">
-                    <button type="button" class="btn btn-primary" id="rep-export-btn">Export full register CSV</button>
+                    <button type="button" class="btn btn-secondary" id="rep-export-btn">Export CSV</button>
+                    <button type="button" class="btn btn-primary" id="rep-export-xlsx-btn">Export Excel Report</button>
                 </div>
             </div>
 
@@ -111,8 +112,16 @@ export async function renderAnalyticsPage(container, { session }) {
 
         document.getElementById('rep-export-btn')?.addEventListener('click', async () => {
             try {
-                await api.download('/api/v1/analytics/export.csv', 'signatory-contracts.csv');
+                await api.download('/api/v1/analytics/export.csv', 'signatory-contracts-export.csv');
                 showToast('CSV exported', 'success');
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        });
+        document.getElementById('rep-export-xlsx-btn')?.addEventListener('click', async () => {
+            try {
+                await api.download('/api/v1/analytics/report.xlsx', 'signatory-analytics-report.xlsx');
+                showToast('Excel analytics report exported', 'success');
             } catch (err) {
                 showToast(err.message, 'error');
             }

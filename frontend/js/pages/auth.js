@@ -20,12 +20,11 @@ export async function renderAuthPage(root, { mode = 'login', token = '', onSucce
     const showDemo = mode === 'login' ? await isDemoEnabled() : false;
 
     const headerHtml = `
-        <div class="brand-lockup" style="margin-bottom:22px;">
-            <span class="brand-mark">S</span>
-            <div>
-                <div class="brand-name" style="font-size:15px;">Signatory</div>
-                <div class="muted" style="font-size:12px;">Every agreement. Every obligation. Always in control.</div>
-            </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;">
+            <a href="#" id="auth-home-link" class="brand-lockup" title="Back to Signatory overview">
+                <img src="/assets/logo.svg" alt="Signatory" height="32">
+            </a>
+            <a href="#" id="auth-overview-btn" class="muted" style="font-size:12.5px;">&larr; Overview</a>
         </div>
     `;
 
@@ -189,6 +188,8 @@ export async function renderAuthPage(root, { mode = 'login', token = '', onSucce
 
     root.innerHTML = `<div class="auth-shell"><div class="auth-card">${headerHtml}${bodyHtml}</div></div>`;
 
+    document.getElementById('auth-home-link')?.addEventListener('click', (e) => { e.preventDefault(); onSwitchMode('landing'); });
+    document.getElementById('auth-overview-btn')?.addEventListener('click', (e) => { e.preventDefault(); onSwitchMode('landing'); });
     document.getElementById('switch-register')?.addEventListener('click', (e) => { e.preventDefault(); onSwitchMode('register'); });
     document.getElementById('switch-login')?.addEventListener('click', (e) => { e.preventDefault(); onSwitchMode('login'); });
     document.getElementById('switch-verify')?.addEventListener('click', (e) => { e.preventDefault(); onSwitchMode('verify-pending'); });

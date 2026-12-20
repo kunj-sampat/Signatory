@@ -47,6 +47,7 @@ export async function renderObligationsPage(container, { session, onOpenContract
                     <p class="page-subtitle">Assign contractual deliverables, monitor completion progress, and catch overdue commitments early.</p>
                 </div>
                 <div class="header-actions">
+                    <button type="button" class="btn btn-secondary" id="ob-export-xlsx-btn">Export Excel</button>
                     ${canCreate ? `<button type="button" class="btn btn-primary" id="ob-add-btn">+ Add obligation</button>` : ''}
                 </div>
             </div>
@@ -134,6 +135,17 @@ export async function renderObligationsPage(container, { session, onOpenContract
         document.getElementById('ob-prev')?.addEventListener('click', () => { state.page = Math.max(0, state.page - 1); load(); });
         document.getElementById('ob-next')?.addEventListener('click', () => { state.page += 1; load(); });
         document.getElementById('ob-add-btn')?.addEventListener('click', openCreateModal);
+        document.getElementById('ob-export-xlsx-btn')?.addEventListener('click', async () => {
+            const p = new URLSearchParams({ mineOnly: String(state.mineOnly) });
+            if (state.status) p.set('status', state.status);
+            if (state.query) p.set('query', state.query);
+            try {
+                await api.download(`/api/v1/obligations/export.xlsx?${p.toString()}`, 'signatory-obligations-report.xlsx');
+                showToast('Excel report exported', 'success');
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        });
         container.querySelectorAll('.ob-ctr-link').forEach(a => a.addEventListener('click', (e) => { e.preventDefault(); onOpenContract(a.dataset.cid); }));
         container.querySelectorAll('.ob-upd-btn').forEach(b => b.addEventListener('click', () => openUpdateModal(b.dataset)));
     };

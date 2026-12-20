@@ -121,7 +121,7 @@ export async function renderPublicSignPage(root, { token, onDone }) {
                 <div class="auth-card" style="max-width:680px;">
                     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;flex-wrap:wrap;gap:8px;">
                         <div class="brand-lockup">
-                            <span class="brand-mark">S</span>
+                            <img src="/assets/logo-mark.svg" alt="Signatory" width="28" height="28">
                             <div>
                                 <div class="brand-name">${esc(d.companyName)}</div>
                                 <div class="muted" style="font-size:12px;">Signatory Electronic Signature</div>

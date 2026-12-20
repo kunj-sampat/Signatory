@@ -1,20 +1,30 @@
 package com.signatory.obligation;
 
+import com.signatory.analytics.ExcelExportService;
 import com.signatory.common.ApiResponse;
+import com.signatory.common.DownloadHeaderUtil;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.time.LocalDate;
 import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/v1/obligations")
 public class ObligationController {
 
-    private final ObligationService obligationService;
+    private static final String XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
-    public ObligationController(ObligationService obligationService) {
+    private final ObligationService obligationService;
+    private final ExcelExportService excelExportService;
+
+    public ObligationController(ObligationService obligationService, ExcelExportService excelExportService) {
         this.obligationService = obligationService;
+        this.excelExportService = excelExportService;
     }
 
     @GetMapping
@@ -44,5 +54,21 @@ public class ObligationController {
             @Valid @RequestBody ObligationService.UpdateObligationRequest request
     ) {
         return ApiResponse.ok("Obligation updated.", obligationService.update(id, request));
+    }
+
+    @GetMapping("/export.xlsx")
+    public ResponseEntity<byte[]> exportXlsx(
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String priority,
+            @RequestParam(defaultValue = "false") boolean mineOnly,
+            @RequestParam(required = false) String query
+    ) {
+        byte[] xlsx = excelExportService.exportObligationsWorkbook(status, priority, mineOnly, query);
+        String filename = "signatory-obligations-report-" + LocalDate.now() + ".xlsx";
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, DownloadHeaderUtil.contentDisposition("attachment", filename))
+                .header("X-Content-Type-Options", "nosniff")
+                .contentType(MediaType.parseMediaType(XLSX_MIME))
+                .body(xlsx);
     }
 }

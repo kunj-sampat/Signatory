@@ -170,8 +170,7 @@ class ApiClient {
             throw new Error('Could not load document.');
         }
         const disp = res.headers.get('content-disposition') || '';
-        const match = disp.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i);
-        const filename = match ? decodeURIComponent(match[1]) : 'document';
+        const filename = parseContentDispositionFilename(disp) || 'document';
         const contentType = res.headers.get('content-type') || 'application/octet-stream';
         const blob = await res.blob();
         return { blob, filename, contentType };
@@ -182,12 +181,34 @@ class ApiClient {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = filename || fallbackName;
+        a.download = (filename && filename !== 'document') ? filename : fallbackName;
         document.body.appendChild(a);
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
+}
+
+function parseContentDispositionFilename(disp) {
+    if (!disp) return '';
+    // Prefer RFC 5987 filename*=UTF-8''...
+    const extMatch = disp.match(/filename\*\s*=\s*UTF-8''([^;\r\n]+)/i);
+    if (extMatch && extMatch[1]) {
+        try {
+            return decodeURIComponent(extMatch[1].trim().replace(/^["']|["']$/g, ''));
+        } catch {
+            return extMatch[1].trim();
+        }
+    }
+    const stdMatch = disp.match(/filename\s*=\s*"([^"]+)"/i) || disp.match(/filename\s*=\s*([^;\r\n]+)/i);
+    if (stdMatch && stdMatch[1]) {
+        let name = stdMatch[1].trim();
+        if (/^=\?UTF-8\?/i.test(name)) {
+            name = name.replace(/^=\?UTF-8\?[QB]\?/i, '').replace(/\?=$/, '');
+        }
+        return name;
+    }
+    return '';
 }
 
 export const api = new ApiClient();

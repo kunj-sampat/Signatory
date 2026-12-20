@@ -51,7 +51,7 @@ public class DashboardService {
                         COALESCE(SUM(contract_value) FILTER (WHERE archived_at IS NULL AND status NOT IN ('EXPIRED', 'TERMINATED', 'ARCHIVED')), 0) AS active_value,
                         COUNT(*) FILTER (WHERE archived_at IS NULL AND COALESCE(renewal_date, expiry_date) BETWEEN CURRENT_DATE AND CURRENT_DATE + 7) AS renewals_week
                     FROM contracts
-                    WHERE company_id = :companyId
+                    WHERE company_id = :companyId AND deleted_at IS NULL
                 ),
                 aps AS (
                     SELECT
@@ -141,7 +141,7 @@ public class DashboardService {
                 LEFT JOIN (
                     SELECT COALESCE(renewal_date, expiry_date) AS dt, COUNT(*) AS cnt
                     FROM contracts
-                    WHERE company_id = :companyId AND archived_at IS NULL
+                    WHERE company_id = :companyId AND deleted_at IS NULL AND archived_at IS NULL
                     GROUP BY COALESCE(renewal_date, expiry_date)
                 ) ren_due ON ren_due.dt = d::date
                 ORDER BY d::date ASC
@@ -172,7 +172,7 @@ public class DashboardService {
                            ca.id AS entity_id,
                            c.id AS contract_id
                     FROM contract_approvals ca
-                    JOIN contracts c ON c.id = ca.contract_id
+                    JOIN contracts c ON c.id = ca.contract_id AND c.deleted_at IS NULL
                     JOIN users u ON u.id = ca.approver_id
                     WHERE ca.company_id = :companyId AND ca.status = 'PENDING'
 
@@ -188,7 +188,7 @@ public class DashboardService {
                            o.id AS entity_id,
                            c.id AS contract_id
                     FROM obligations o
-                    JOIN contracts c ON c.id = o.contract_id
+                    JOIN contracts c ON c.id = o.contract_id AND c.deleted_at IS NULL
                     JOIN users u ON u.id = o.assigned_to
                     WHERE o.company_id = :companyId AND o.status IN ('OPEN', 'IN_PROGRESS', 'OVERDUE')
 
@@ -205,6 +205,7 @@ public class DashboardService {
                     FROM contracts c
                     JOIN users u ON u.id = c.owner_id
                     WHERE c.company_id = :companyId
+                      AND c.deleted_at IS NULL
                       AND c.archived_at IS NULL
                       AND c.status NOT IN ('EXPIRED', 'TERMINATED', 'ARCHIVED')
                       AND COALESCE(c.renewal_date, c.expiry_date) IS NOT NULL

@@ -51,6 +51,14 @@ public class ApprovalController {
         return ApiResponse.ok("Approval decision recorded.", approvalService.decide(approvalId, request));
     }
 
+    @PostMapping("/{approvalId}/delegate")
+    public ApiResponse<ApprovalService.ApprovalQueueItemDto> delegate(
+            @PathVariable UUID approvalId,
+            @Valid @RequestBody ApprovalService.DelegateApprovalRequest request
+    ) {
+        return ApiResponse.ok("Approval delegated.", approvalService.delegate(approvalId, request));
+    }
+
     @PostMapping("/contracts/{contractId}/comments")
     public ApiResponse<List<ApprovalService.ApprovalHistoryDto>> addComment(
             @PathVariable UUID contractId,

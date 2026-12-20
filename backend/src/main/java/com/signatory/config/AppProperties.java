@@ -17,6 +17,7 @@ public record AppProperties(
 ) {
     public record Security(
             String jwtSecret,
+            String dataEncryptionKey,
             int accessTokenTtlMinutes,
             int refreshTokenTtlDays,
             int verificationTokenTtlHours,
@@ -24,6 +25,8 @@ public record AppProperties(
             int invitationTtlDays,
             int maxFailedLoginAttempts,
             int lockoutMinutes,
+            boolean impersonationEnabled,
+            int impersonationTtlMinutes,
             List<String> corsAllowedOrigins
     ) {}
 

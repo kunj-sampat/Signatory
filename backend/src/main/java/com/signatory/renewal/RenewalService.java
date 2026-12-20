@@ -109,6 +109,7 @@ public class RenewalService {
                 LEFT JOIN counterparties cp ON cp.id = c.counterparty_id
                 JOIN users u ON u.id = c.owner_id
                 WHERE c.company_id = :companyId
+                  AND c.deleted_at IS NULL
                   AND c.archived_at IS NULL
                   AND (c.expiry_date IS NOT NULL OR c.renewal_date IS NOT NULL)
                   %s
@@ -121,6 +122,7 @@ public class RenewalService {
                 FROM contracts c
                 LEFT JOIN counterparties cp ON cp.id = c.counterparty_id
                 WHERE c.company_id = :companyId
+                  AND c.deleted_at IS NULL
                   AND c.archived_at IS NULL
                   AND (c.expiry_date IS NOT NULL OR c.renewal_date IS NOT NULL)
                   %s
@@ -170,6 +172,7 @@ public class RenewalService {
                     COALESCE(SUM(contract_value) FILTER (WHERE COALESCE(renewal_date, expiry_date) BETWEEN CURRENT_DATE AND CURRENT_DATE + 90), 0) AS valueAtRenewal90
                 FROM contracts
                 WHERE company_id = :companyId
+                  AND deleted_at IS NULL
                   AND archived_at IS NULL
                   AND (expiry_date IS NOT NULL OR renewal_date IS NOT NULL)
                 """)
@@ -226,7 +229,8 @@ public class RenewalService {
         int expiredContracts = em.createNativeQuery("""
                 UPDATE contracts
                 SET status = 'EXPIRED', updated_at = NOW()
-                WHERE archived_at IS NULL
+                WHERE deleted_at IS NULL
+                  AND archived_at IS NULL
                   AND status IN ('ACTIVE', 'EXPIRING_SOON', 'APPROVED')
                   AND expiry_date IS NOT NULL
                   AND expiry_date < CURRENT_DATE
@@ -235,7 +239,8 @@ public class RenewalService {
         int expiringSoonContracts = em.createNativeQuery("""
                 UPDATE contracts
                 SET status = 'EXPIRING_SOON', updated_at = NOW()
-                WHERE archived_at IS NULL
+                WHERE deleted_at IS NULL
+                  AND archived_at IS NULL
                   AND status IN ('ACTIVE', 'APPROVED')
                   AND COALESCE(renewal_date, expiry_date) IS NOT NULL
                   AND COALESCE(renewal_date, expiry_date) >= CURRENT_DATE
@@ -243,6 +248,18 @@ public class RenewalService {
                        COALESCE(renewal_date, expiry_date) <= CURRENT_DATE + 30
                        OR (COALESCE(renewal_date, expiry_date) - notice_period_days) <= CURRENT_DATE
                   )
+                """).executeUpdate();
+
+        int expiredSignatures = em.createNativeQuery("""
+                UPDATE signature_requests
+                SET status = 'EXPIRED', updated_at = NOW()
+                WHERE status = 'PENDING' AND expires_at < NOW()
+                """).executeUpdate();
+
+        int expiredInvitations = em.createNativeQuery("""
+                UPDATE workspace_invitations
+                SET status = 'EXPIRED'
+                WHERE status = 'PENDING' AND expires_at < NOW()
                 """).executeUpdate();
 
         @SuppressWarnings("unchecked")
@@ -255,7 +272,8 @@ public class RenewalService {
                 FROM contracts c
                 LEFT JOIN counterparties cp ON cp.id = c.counterparty_id
                 JOIN users u ON u.id = c.owner_id
-                WHERE c.archived_at IS NULL
+                WHERE c.deleted_at IS NULL
+                  AND c.archived_at IS NULL
                   AND c.status IN ('ACTIVE', 'EXPIRING_SOON', 'APPROVED')
                   AND u.status = 'ACTIVE'
                   AND COALESCE(c.renewal_date, c.expiry_date) BETWEEN CURRENT_DATE AND CURRENT_DATE + 30
@@ -320,9 +338,9 @@ public class RenewalService {
             remindersSent++;
         }
 
-        if (overdueObligations > 0 || expiredContracts > 0 || expiringSoonContracts > 0 || remindersSent > 0) {
-            log.info("Lifecycle sweep: overdueObligations={}, expired={}, expiringSoon={}, remindersSent={}",
-                    overdueObligations, expiredContracts, expiringSoonContracts, remindersSent);
+        if (overdueObligations > 0 || expiredContracts > 0 || expiringSoonContracts > 0 || remindersSent > 0 || expiredSignatures > 0 || expiredInvitations > 0) {
+            log.info("Lifecycle sweep: overdueObligations={}, expired={}, expiringSoon={}, expiredSigs={}, expiredInvites={}, remindersSent={}",
+                    overdueObligations, expiredContracts, expiringSoonContracts, expiredSignatures, expiredInvitations, remindersSent);
         }
 
         // Purge expired auth tokens so auth tables and indexes stay compact

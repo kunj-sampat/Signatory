@@ -54,6 +54,11 @@ public class SecurityConfig {
                 .headers(headers -> headers
                         .contentTypeOptions(cto -> {})
                         .frameOptions(fo -> fo.sameOrigin())
+                        .httpStrictTransportSecurity(hsts -> hsts
+                                .includeSubDomains(true)
+                                .maxAgeInSeconds(31536000)
+                        )
+                        .cacheControl(cc -> {})
                         .referrerPolicy(rp -> rp.policy(ReferrerPolicyHeaderWriter.ReferrerPolicy.STRICT_ORIGIN_WHEN_CROSS_ORIGIN))
                         .permissionsPolicyHeader(pp -> pp.policy("camera=(), microphone=(), geolocation=()"))
                         .contentSecurityPolicy(csp -> csp.policyDirectives(
@@ -74,8 +79,12 @@ public class SecurityConfig {
                                 "/api/v1/auth/invitations/preview",
                                 "/api/v1/auth/accept-invitation",
                                 "/api/v1/signatures/public/**",
-                                "/actuator/health"
+                                "/actuator/health",
+                                "/v3/api-docs/**",
+                                "/swagger-ui/**",
+                                "/swagger-ui.html"
                         ).permitAll()
+                        .requestMatchers("/actuator/**").hasRole("ADMIN")
                         .anyRequest().authenticated()
                 )
                 .exceptionHandling(ex -> ex
@@ -106,8 +115,8 @@ public class SecurityConfig {
         CorsConfiguration config = new CorsConfiguration();
         config.setAllowedOrigins(properties.security().corsAllowedOrigins());
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        config.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept"));
-        config.setExposedHeaders(List.of("Content-Disposition", "X-RateLimit-Limit", "X-RateLimit-Remaining", "Retry-After"));
+        config.setAllowedHeaders(List.of("Authorization", "X-API-Key", "X-Request-Id", "Content-Type", "Accept"));
+        config.setExposedHeaders(List.of("Content-Disposition", "X-Request-Id", "X-RateLimit-Limit", "X-RateLimit-Remaining", "Retry-After"));
         config.setAllowCredentials(false);
         config.setMaxAge(3600L);
 

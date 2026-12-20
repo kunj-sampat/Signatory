@@ -46,6 +46,16 @@ public class ContractApproval {
     @Column(name = "notified_at")
     private Instant notifiedAt;
 
+    @Column(name = "delegated_from")
+    private UUID delegatedFrom;
+
+    @Column(name = "delegated_reason", length = 500)
+    private String delegatedReason;
+
+    @Version
+    @Column(nullable = false)
+    private Long version;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 
@@ -80,6 +90,12 @@ public class ContractApproval {
     public void setDecidedAt(Instant decidedAt) { this.decidedAt = decidedAt; }
     public Instant getNotifiedAt() { return notifiedAt; }
     public void setNotifiedAt(Instant notifiedAt) { this.notifiedAt = notifiedAt; }
+    public UUID getDelegatedFrom() { return delegatedFrom; }
+    public void setDelegatedFrom(UUID delegatedFrom) { this.delegatedFrom = delegatedFrom; }
+    public String getDelegatedReason() { return delegatedReason; }
+    public void setDelegatedReason(String delegatedReason) { this.delegatedReason = delegatedReason; }
+    public Long getVersion() { return version; }
+    public void setVersion(Long version) { this.version = version; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
 }

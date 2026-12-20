@@ -35,9 +35,17 @@ public class JwtService {
     }
 
     public String generateAccessToken(UserPrincipal principal) {
+        return generateTokenWithTtl(principal, accessTokenTtlMinutes, null);
+    }
+
+    public String generateImpersonationToken(UserPrincipal targetPrincipal, UUID impersonatedByAdminId, int ttlMinutes) {
+        return generateTokenWithTtl(targetPrincipal, Math.max(1, Math.min(ttlMinutes, 15)), impersonatedByAdminId);
+    }
+
+    private String generateTokenWithTtl(UserPrincipal principal, int ttlMinutes, UUID impersonatedBy) {
         Instant now = Instant.now();
-        Instant expiry = now.plus(accessTokenTtlMinutes, ChronoUnit.MINUTES);
-        return Jwts.builder()
+        Instant expiry = now.plus(ttlMinutes, ChronoUnit.MINUTES);
+        var builder = Jwts.builder()
                 .subject(principal.userId().toString())
                 .claim("cid", principal.companyId().toString())
                 .claim("email", principal.email())
@@ -45,8 +53,11 @@ public class JwtService {
                 .claim("role", principal.role())
                 .issuedAt(Date.from(now))
                 .expiration(Date.from(expiry))
-                .signWith(signingKey)
-                .compact();
+                .signWith(signingKey);
+        if (impersonatedBy != null) {
+            builder.claim("impBy", impersonatedBy.toString());
+        }
+        return builder.compact();
     }
 
     public UserPrincipal parseAccessToken(String token) {

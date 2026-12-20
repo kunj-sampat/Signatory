@@ -37,7 +37,7 @@ public class AnalyticsService {
         List<CategoryStat> byStatus = em.createNativeQuery("""
                 SELECT status, COUNT(*) AS cnt, COALESCE(SUM(contract_value), 0) AS total_val
                 FROM contracts
-                WHERE company_id = :companyId
+                WHERE company_id = :companyId AND deleted_at IS NULL
                 GROUP BY status
                 ORDER BY cnt DESC
                 """)
@@ -50,7 +50,7 @@ public class AnalyticsService {
         List<CategoryStat> byType = em.createNativeQuery("""
                 SELECT contract_type, COUNT(*) AS cnt, COALESCE(SUM(contract_value), 0) AS total_val
                 FROM contracts
-                WHERE company_id = :companyId AND archived_at IS NULL
+                WHERE company_id = :companyId AND deleted_at IS NULL AND archived_at IS NULL
                 GROUP BY contract_type
                 ORDER BY total_val DESC, cnt DESC
                 """)
@@ -65,7 +65,7 @@ public class AnalyticsService {
                        COUNT(c.id) AS contract_count,
                        COALESCE(SUM(c.contract_value), 0) AS total_value
                 FROM counterparties cp
-                JOIN contracts c ON c.counterparty_id = cp.id AND c.company_id = cp.company_id
+                JOIN contracts c ON c.counterparty_id = cp.id AND c.company_id = cp.company_id AND c.deleted_at IS NULL
                 WHERE cp.company_id = :companyId AND c.archived_at IS NULL
                 GROUP BY cp.id, cp.name, cp.type, cp.risk_rating
                 ORDER BY total_value DESC
@@ -94,6 +94,7 @@ public class AnalyticsService {
                 ) m(month_start)
                 LEFT JOIN contracts c
                   ON c.company_id = :companyId
+                 AND c.deleted_at IS NULL
                  AND c.archived_at IS NULL
                  AND COALESCE(c.renewal_date, c.expiry_date) IS NOT NULL
                  AND DATE_TRUNC('month', COALESCE(c.renewal_date, c.expiry_date)) = m.month_start
@@ -141,7 +142,67 @@ public class AnalyticsService {
                 })
                 .toList();
 
-        return new AnalyticsResponse(byStatus, byType, topCounterparties, expiryForecast, obligationsByPriority);
+        Object[] slaRow = (Object[]) em.createNativeQuery("""
+                SELECT
+                    COALESCE(ROUND(AVG(EXTRACT(EPOCH FROM (decided_at - created_at)) / 3600.0)
+                        FILTER (WHERE decided_at IS NOT NULL), 1), 0) AS avg_hours,
+                    COUNT(*) FILTER (WHERE status = 'APPROVED') AS approved_cnt,
+                    COUNT(*) FILTER (WHERE status = 'APPROVED' AND (due_date IS NULL OR decided_at::date <= due_date)) AS on_time_cnt,
+                    COUNT(*) FILTER (WHERE status = 'PENDING') AS pending_cnt
+                FROM contract_approvals
+                WHERE company_id = :companyId
+                """)
+                .setParameter("companyId", companyId)
+                .getSingleResult();
+
+        ApprovalSlaStat approvalSla = new ApprovalSlaStat(
+                ((Number) slaRow[0]).doubleValue(),
+                ((Number) slaRow[1]).longValue(),
+                ((Number) slaRow[2]).longValue(),
+                ((Number) slaRow[3]).longValue()
+        );
+
+        return new AnalyticsResponse(byStatus, byType, topCounterparties, expiryForecast, obligationsByPriority, approvalSla);
+    }
+
+    @Transactional(readOnly = true)
+    @SuppressWarnings("unchecked")
+    public List<java.util.Map<String, Object>> exportContractsJson() {
+        UUID companyId = SecurityUtils.currentCompanyId();
+        List<Object[]> rows = em.createNativeQuery("""
+                SELECT c.id, c.contract_number, c.title, COALESCE(cp.name, 'Unassigned'),
+                       u.full_name, c.contract_type, c.status,
+                       c.contract_value, c.currency, c.effective_date,
+                       c.expiry_date, c.renewal_date, c.renewal_type,
+                       c.notice_period_days, c.department
+                FROM contracts c
+                LEFT JOIN counterparties cp ON cp.id = c.counterparty_id
+                JOIN users u ON u.id = c.owner_id
+                WHERE c.company_id = :companyId AND c.deleted_at IS NULL
+                ORDER BY c.updated_at DESC
+                """)
+                .setParameter("companyId", companyId)
+                .getResultList();
+
+        return rows.stream().map(r -> {
+            java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+            m.put("id", r[0]);
+            m.put("contractNumber", r[1]);
+            m.put("title", r[2]);
+            m.put("counterparty", r[3]);
+            m.put("owner", r[4]);
+            m.put("type", r[5]);
+            m.put("status", r[6]);
+            m.put("value", r[7]);
+            m.put("currency", r[8]);
+            m.put("effectiveDate", r[9]);
+            m.put("expiryDate", r[10]);
+            m.put("renewalDate", r[11]);
+            m.put("renewalType", r[12]);
+            m.put("noticeDays", r[13]);
+            m.put("department", r[14]);
+            return m;
+        }).toList();
     }
 
     @Transactional(readOnly = true)
@@ -157,7 +218,7 @@ public class AnalyticsService {
                 FROM contracts c
                 LEFT JOIN counterparties cp ON cp.id = c.counterparty_id
                 JOIN users u ON u.id = c.owner_id
-                WHERE c.company_id = :companyId
+                WHERE c.company_id = :companyId AND c.deleted_at IS NULL
                 ORDER BY c.updated_at DESC
                 """)
                 .setParameter("companyId", companyId)
@@ -197,12 +258,14 @@ public class AnalyticsService {
     public record CounterpartyValueStat(String name, String type, String riskRating, long contractCount, BigDecimal totalValue) {}
     public record MonthlyExpiryStat(String monthLabel, long contractCount, BigDecimal totalValue) {}
     public record ObligationHealthStat(String priority, long totalCount, long completedCount, long overdueCount) {}
+    public record ApprovalSlaStat(double avgCycleHours, long approvedCount, long onTimeCount, long pendingCount) {}
 
     public record AnalyticsResponse(
             List<CategoryStat> contractsByStatus,
             List<CategoryStat> contractsByType,
             List<CounterpartyValueStat> topCounterparties,
             List<MonthlyExpiryStat> expiryForecast,
-            List<ObligationHealthStat> obligationsByPriority
+            List<ObligationHealthStat> obligationsByPriority,
+            ApprovalSlaStat approvalSla
     ) {}
 }

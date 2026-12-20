@@ -1,9 +1,14 @@
 package com.signatory.contract;
 
 import jakarta.persistence.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 @Entity
@@ -79,6 +84,22 @@ public class Contract {
     @Column(name = "archived_by")
     private UUID archivedBy;
 
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "tags", columnDefinition = "jsonb", nullable = false)
+    private List<String> tags = new ArrayList<>();
+
+    @Column(name = "risk_score")
+    private Short riskScore;
+
+    @Column(name = "risk_level", length = 20)
+    private String riskLevel;
+
+    @Column(name = "deleted_at")
+    private Instant deletedAt;
+
+    @Column(name = "deleted_by")
+    private UUID deletedBy;
+
     @Column(name = "created_by", nullable = false)
     private UUID createdBy;
 
@@ -142,6 +163,16 @@ public class Contract {
     public void setArchivedAt(Instant archivedAt) { this.archivedAt = archivedAt; }
     public UUID getArchivedBy() { return archivedBy; }
     public void setArchivedBy(UUID archivedBy) { this.archivedBy = archivedBy; }
+    public List<String> getTags() { return tags; }
+    public void setTags(List<String> tags) { this.tags = tags != null ? tags : new ArrayList<>(); }
+    public Short getRiskScore() { return riskScore; }
+    public void setRiskScore(Short riskScore) { this.riskScore = riskScore; }
+    public String getRiskLevel() { return riskLevel; }
+    public void setRiskLevel(String riskLevel) { this.riskLevel = riskLevel; }
+    public Instant getDeletedAt() { return deletedAt; }
+    public void setDeletedAt(Instant deletedAt) { this.deletedAt = deletedAt; }
+    public UUID getDeletedBy() { return deletedBy; }
+    public void setDeletedBy(UUID deletedBy) { this.deletedBy = deletedBy; }
     public UUID getCreatedBy() { return createdBy; }
     public void setCreatedBy(UUID createdBy) { this.createdBy = createdBy; }
     public Long getVersion() { return version; }

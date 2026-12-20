@@ -37,7 +37,7 @@ public interface ObligationRepository extends JpaRepository<Obligation, UUID> {
                    o.completed_at AS completedAt,
                    o.updated_at AS updatedAt
             FROM obligations o
-            JOIN contracts c ON c.id = o.contract_id AND c.company_id = o.company_id
+            JOIN contracts c ON c.id = o.contract_id AND c.company_id = o.company_id AND c.deleted_at IS NULL
             LEFT JOIN counterparties cp ON cp.id = c.counterparty_id
             JOIN users u ON u.id = o.assigned_to
             WHERE o.company_id = :companyId AND o.id = :id
@@ -74,7 +74,7 @@ public interface ObligationRepository extends JpaRepository<Obligation, UUID> {
                    o.completed_at AS completedAt,
                    o.updated_at AS updatedAt
             FROM obligations o
-            JOIN contracts c ON c.id = o.contract_id AND c.company_id = o.company_id
+            JOIN contracts c ON c.id = o.contract_id AND c.company_id = o.company_id AND c.deleted_at IS NULL
             LEFT JOIN counterparties cp ON cp.id = c.counterparty_id
             JOIN users u ON u.id = o.assigned_to
             WHERE o.company_id = :companyId
@@ -95,7 +95,7 @@ public interface ObligationRepository extends JpaRepository<Obligation, UUID> {
             countQuery = """
             SELECT COUNT(*)
             FROM obligations o
-            JOIN contracts c ON c.id = o.contract_id AND c.company_id = o.company_id
+            JOIN contracts c ON c.id = o.contract_id AND c.company_id = o.company_id AND c.deleted_at IS NULL
             JOIN users u ON u.id = o.assigned_to
             WHERE o.company_id = :companyId
               AND (:contractId IS NULL OR o.contract_id = :contractId)

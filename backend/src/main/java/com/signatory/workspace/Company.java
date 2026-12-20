@@ -1,7 +1,11 @@
 package com.signatory.workspace;
 
 import jakarta.persistence.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+
 import java.time.Instant;
+import java.util.Map;
 import java.util.UUID;
 
 @Entity
@@ -30,6 +34,19 @@ public class Company {
     @Column(name = "default_notice_days", nullable = false)
     private int defaultNoticeDays = 30;
 
+    @Column(name = "retention_days", nullable = false)
+    private int retentionDays = 2555;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "feature_flags", columnDefinition = "jsonb", nullable = false)
+    private Map<String, Object> featureFlags = Map.of(
+            "aiAssistant", false, "webhooks", true, "templates", true, "bulkImport", true
+    );
+
+    @Version
+    @Column(nullable = false)
+    private Long version;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 
@@ -54,6 +71,12 @@ public class Company {
     public void setFiscalYearStartMonth(short fiscalYearStartMonth) { this.fiscalYearStartMonth = fiscalYearStartMonth; }
     public int getDefaultNoticeDays() { return defaultNoticeDays; }
     public void setDefaultNoticeDays(int defaultNoticeDays) { this.defaultNoticeDays = defaultNoticeDays; }
+    public int getRetentionDays() { return retentionDays; }
+    public void setRetentionDays(int retentionDays) { this.retentionDays = retentionDays; }
+    public Map<String, Object> getFeatureFlags() { return featureFlags; }
+    public void setFeatureFlags(Map<String, Object> featureFlags) { this.featureFlags = featureFlags; }
+    public Long getVersion() { return version; }
+    public void setVersion(Long version) { this.version = version; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
 }

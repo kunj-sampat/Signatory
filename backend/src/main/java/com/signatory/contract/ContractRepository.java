@@ -15,9 +15,11 @@ import java.util.UUID;
 
 public interface ContractRepository extends JpaRepository<Contract, UUID> {
 
-    Optional<Contract> findByIdAndCompanyId(UUID id, UUID companyId);
+    @Query("SELECT c FROM Contract c WHERE c.id = :id AND c.companyId = :companyId AND c.deletedAt IS NULL")
+    Optional<Contract> findByIdAndCompanyId(@Param("id") UUID id, @Param("companyId") UUID companyId);
 
-    boolean existsByCompanyIdAndContractNumberIgnoreCase(UUID companyId, String contractNumber);
+    @Query("SELECT COUNT(c) > 0 FROM Contract c WHERE c.companyId = :companyId AND LOWER(c.contractNumber) = LOWER(:contractNumber) AND c.deletedAt IS NULL")
+    boolean existsByCompanyIdAndContractNumberIgnoreCase(@Param("companyId") UUID companyId, @Param("contractNumber") String contractNumber);
 
     @Query(value = """
             SELECT c.id AS id,
@@ -45,12 +47,14 @@ public interface ContractRepository extends JpaRepository<Contract, UUID> {
             LEFT JOIN counterparties cp ON cp.id = c.counterparty_id AND cp.company_id = c.company_id
             JOIN users u ON u.id = c.owner_id
             WHERE c.company_id = :companyId
+              AND c.deleted_at IS NULL
               AND (:includeArchived = true OR c.archived_at IS NULL)
               AND (:status IS NULL OR c.status = :status)
               AND (:contractType IS NULL OR c.contract_type = :contractType)
               AND (:counterpartyId IS NULL OR c.counterparty_id = :counterpartyId)
               AND (:ownerId IS NULL OR c.owner_id = :ownerId)
               AND (:missingData = false OR (c.expiry_date IS NULL OR c.counterparty_id IS NULL OR c.contract_value = 0))
+              AND (:tag IS NULL OR c.tags @> jsonb_build_array(CAST(:tag AS text)))
               AND (:query IS NULL OR (
                    c.search_vector @@ plainto_tsquery('english', :query)
                    OR c.title ILIKE '%' || :query || '%'
@@ -69,12 +73,14 @@ public interface ContractRepository extends JpaRepository<Contract, UUID> {
             FROM contracts c
             LEFT JOIN counterparties cp ON cp.id = c.counterparty_id AND cp.company_id = c.company_id
             WHERE c.company_id = :companyId
+              AND c.deleted_at IS NULL
               AND (:includeArchived = true OR c.archived_at IS NULL)
               AND (:status IS NULL OR c.status = :status)
               AND (:contractType IS NULL OR c.contract_type = :contractType)
               AND (:counterpartyId IS NULL OR c.counterparty_id = :counterpartyId)
               AND (:ownerId IS NULL OR c.owner_id = :ownerId)
               AND (:missingData = false OR (c.expiry_date IS NULL OR c.counterparty_id IS NULL OR c.contract_value = 0))
+              AND (:tag IS NULL OR c.tags @> jsonb_build_array(CAST(:tag AS text)))
               AND (:query IS NULL OR (
                    c.search_vector @@ plainto_tsquery('english', :query)
                    OR c.title ILIKE '%' || :query || '%'
@@ -97,6 +103,7 @@ public interface ContractRepository extends JpaRepository<Contract, UUID> {
             @Param("counterpartyId") UUID counterpartyId,
             @Param("ownerId") UUID ownerId,
             @Param("missingData") boolean missingData,
+            @Param("tag") String tag,
             @Param("query") String query,
             Pageable pageable
     );
@@ -113,7 +120,7 @@ public interface ContractRepository extends JpaRepository<Contract, UUID> {
                 COUNT(*) FILTER (WHERE archived_at IS NULL AND (expiry_date IS NULL OR counterparty_id IS NULL OR contract_value = 0)) AS missingDataCount,
                 COALESCE(SUM(contract_value) FILTER (WHERE archived_at IS NULL AND status NOT IN ('EXPIRED', 'TERMINATED', 'ARCHIVED')), 0) AS livePortfolioValue
             FROM contracts
-            WHERE company_id = :companyId
+            WHERE company_id = :companyId AND deleted_at IS NULL
             """, nativeQuery = true)
     ContractRegisterStatsProjection getRegisterStats(@Param("companyId") UUID companyId);
 
@@ -123,7 +130,7 @@ public interface ContractRepository extends JpaRepository<Contract, UUID> {
                    COALESCE(cp.name, 'Unassigned') AS counterpartyName
             FROM contracts c
             LEFT JOIN counterparties cp ON cp.id = c.counterparty_id
-            WHERE c.company_id = :companyId AND c.archived_at IS NULL AND c.current_version_id IS NOT NULL
+            WHERE c.company_id = :companyId AND c.deleted_at IS NULL AND c.archived_at IS NULL AND c.current_version_id IS NOT NULL
             ORDER BY c.updated_at DESC
             LIMIT 200
             """, nativeQuery = true)

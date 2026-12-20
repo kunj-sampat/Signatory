@@ -11,6 +11,9 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
+
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -61,6 +64,7 @@ public class AuditLogService {
             entry.setEntityId(entityId);
             entry.setEntityLabel(entityLabel);
             entry.setDetails(details);
+            entry.setIpAddress(resolveCurrentClientIp());
             entry.setCreatedAt(createdAt);
             entry.setPrevHash(prevHash);
             entry.setEntryHash(computeEntryHash(entry, prevHash));
@@ -192,6 +196,20 @@ public class AuditLogService {
 
     private String blankToNull(String val) {
         return (val == null || val.isBlank()) ? null : val.trim();
+    }
+
+    private String resolveCurrentClientIp() {
+        try {
+            if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs) {
+                var req = attrs.getRequest();
+                String fwd = req.getHeader("X-Forwarded-For");
+                if (fwd != null && !fwd.isBlank()) {
+                    return fwd.split(",")[0].trim();
+                }
+                return req.getRemoteAddr();
+            }
+        } catch (Exception ignored) {}
+        return null;
     }
 
     public record ChainVerificationResult(

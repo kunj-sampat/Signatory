@@ -1,0 +1,18 @@
+# Production profile hardening for Signatory
+spring:
+  jpa:
+    properties:
+      hibernate:
+        generate_statistics: false
+        format_sql: false
+
+app:
+  demo:
+    seed-enabled: false
+  security:
+    impersonation-enabled: false
+
+management:
+  endpoint:
+    health:
+      show-details: never

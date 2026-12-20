@@ -35,9 +35,11 @@ public class FileStorageService {
     );
 
     private final StorageProvider provider;
+    private final VirusScanService virusScanService;
     private final long maxFileSizeBytes;
 
-    public FileStorageService(AppProperties properties) {
+    public FileStorageService(AppProperties properties, VirusScanService virusScanService) {
+        this.virusScanService = virusScanService;
         this.maxFileSizeBytes = properties.storage().maxFileSizeBytes();
         String configuredProvider = properties.storage().provider() != null
                 ? properties.storage().provider().trim().toLowerCase()
@@ -83,6 +85,7 @@ public class FileStorageService {
         try {
             byte[] bytes = file.getBytes();
             validateMagicBytes(bytes, ext);
+            virusScanService.scanOrThrow(originalName, bytes);
             String sha256 = computeSha256(bytes);
             String extractedText = extractText(bytes, ext);
             String resolvedMime = resolveMimeType(ext, contentType);

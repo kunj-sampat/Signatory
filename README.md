@@ -2,28 +2,27 @@
 
 **Every agreement. Every obligation. Always in control.**
 
-Signatory is a multi-tenant Contract Lifecycle Management (CLM) SaaS built with Java 21, Spring Boot 3.4, PostgreSQL (Neon-ready with Flyway), and a lightweight HTML5 / CSS / ES-Modules frontend.
+Signatory is a multi-tenant Contract Lifecycle Management (CLM) SaaS built with Java 21, Spring Boot 3.4, PostgreSQL (Neon-ready with Flyway), OpenAPI 3, and a lightweight HTML5 / CSS / ES-Modules frontend.
 
 ## Core Capabilities
 
-- **Authentication & Security:** Workspace registration, email verification, JWT + rotating refresh tokens, forgot/reset password, authenticated password change, brute-force account lockout, sliding-window rate limiting, and CSP / security headers.
-- **Company Workspaces & RBAC:** Tenant-isolated workspaces (`company_id` enforced on every query), 5 roles (`ADMIN`, `LEGAL_MANAGER`, `APPROVER`, `EMPLOYEE`, `VIEWER`), email-based team invitations, and saved sidebar views.
-- **Contract Register & Versioning:** Create, edit (with optimistic locking), search (full-text search across metadata **and** extracted PDF/DOCX/TXT/MD document text), filter, paginate, upload new versions with SHA-256 checksums, inline document preview, download, and archive/restore.
+- **Authentication & Security:** Workspace registration, email verification, short-lived JWT access tokens + rotating refresh tokens with reuse/theft detection, device/session listing & revocation, forgot/reset password, complexity policy enforcement, account lockout, sliding-window rate limiting, scoped `X-API-Key` authentication, AES-256-GCM secret encryption at rest, `X-Request-Id` correlation tracing, and CSP / HSTS / security headers.
+- **Company Workspaces & RBAC:** Tenant-isolated workspaces (`company_id` enforced on every query), 5 roles (`ADMIN`, `LEGAL_MANAGER`, `APPROVER`, `EMPLOYEE`, `VIEWER`), email-based team invitations, governance retention & feature flags, guarded admin impersonation (`IMPERSONATION_ENABLED=false` default), and saved sidebar views.
+- **Contract Register, Versioning & Templates:** Create, edit (optimistic `@Version` locking), soft-delete (`DELETE`), terminate, archive/restore, tag filters, bulk CSV import, full-text GIN search across metadata **and** extracted PDF/DOCX/TXT/MD text, malware/magic-byte upload guard, SHA-256 checksums, contract templates & standardized clause library, and threaded comments with `@mention` notifications.
 - **Contract Comparison:** Side-by-side line diff and metadata comparison between contract versions or across two agreements.
-- **Approvals & Internal E-Signatures:** Sequential/parallel approval assignment, approve/reject with comments, immutable approval history, plus token-based internal/external e-signature requests with a dedicated public signing page.
-- **Obligations & Renewals:** Assign deliverables/SLAs with progress tracking, automatic overdue detection, notice-period tracking, renewal workflows, and deduplicated scheduled reminders.
-- **Compliance & Intelligence:** Tamper-evident SHA-256 hash-chained audit logs with cryptographic chain verification, in-app notification centre, portfolio analytics, UTF-8 BOM CSV exports, and branded executive Excel (`.xlsx`) reports (logo, styled headers, banded rows, formatted currency/status cells, totals, frozen header, auto-filter, landscape print watermark & page footers).
-- **Landing Page & Signatory Assistant:** Public product landing page before sign-in, InvoiceMate-inspired framed workspace spacing, smooth accessible transitions, and a floating Signatory Assistant chatbot UI with graceful offline fallback.
-- **Pluggable Infrastructure & Phase 2 Hooks:** Storage abstraction (`local` disk default, ready for Cloudflare R2 / AWS S3), graceful SMTP fallback (`storage/mail-outbox.log`), and disabled-by-default integration points for Ollama AI (`/api/v1/chat/ask`, `/api/v1/integrations/contracts/{id}/analyze`) and n8n webhooks.
+- **Approvals & Internal E-Signatures:** Sequential/parallel approval assignment, delegation with audit history, approve/reject with comments, plus expiring token-based internal/external e-signature requests with a dedicated public signing page.
+- **Obligations & Renewals:** Assign deliverables/SLAs with progress tracking, automated daily lifecycle sweeps (overdue obligations, expiring signatures/invitations, status rollovers, token purging), notice-period tracking, renewal workflows, and deduplicated reminders.
+- **Compliance, Reporting & Governance:** Tamper-evident SHA-256 hash-chained audit logs (`prev_hash` → `entry_hash`) with cryptographic verification, GDPR personal data export (`/api/v1/auth/export-my-data`), in-app notification centre, portfolio analytics with approval SLA cycle times, UTF-8 BOM CSV exports, JSON export, and branded executive Excel (`.xlsx`) reports.
+- **Webhooks & Integrations:** Pluggable storage (`local` disk default, ready for Cloudflare R2 / AWS S3), configurable signed webhook endpoints with SSRF checks and delivery audit logs, contract risk scoring & obligation candidate extraction hooks, plus disabled-by-default Ollama AI and n8n automation integration points.
 
 ## Project Structure
 
-- `backend/` — Java 21 + Spring Boot 3.4 REST API, Flyway migrations (`V1`–`V3`), JPA + PostgreSQL.
-- `frontend/` — Standalone HTML5, modular CSS, and ES Modules SPA served by `frontend/server.js` (with gzip compression, CSP headers, and `/api/*` reverse proxy).
+- `backend/` — Java 21 + Spring Boot 3.4 REST API, Flyway migrations (`V1`–`V4`), JPA + PostgreSQL, OpenAPI (`/swagger-ui.html`).
+- `frontend/` — Standalone HTML5, modular CSS, and ES Modules SPA served by `frontend/server.js` (with gzip compression, `no-cache` ETag revalidation, CSP headers, and `/api/*` reverse proxy).
 
 ## Demo Workspace Credentials
 
-When `DEMO_SEED_ENABLED=true`, Signatory automatically seeds the **Northbridge Holdings** demo workspace on startup:
+When `DEMO_SEED_ENABLED=true` (default in dev; automatically `false` under `--spring.profiles.active=prod`), Signatory seeds the **Northbridge Holdings** demo workspace on startup:
 
 | Role | Email | Password |
 |---|---|---|
@@ -43,13 +42,13 @@ Copy `backend/.env.example` to `backend/.env` and set your PostgreSQL connection
 cd backend
 mvn spring-boot:run
 ```
+API docs & interactive explorer: `http://localhost:8080/swagger-ui.html` (spec at `/v3/api-docs`).
 
 ### 3. Start Frontend (`frontend/`)
 ```powershell
 cd frontend
 node server.js
 ```
-
 Open `http://localhost:3000`.
 
 ### 4. Run Tests
@@ -65,3 +64,15 @@ AI_ENABLED=true
 OLLAMA_BASE_URL=http://localhost:11434
 OLLAMA_MODEL=llama3.1
 ```
+
+## Database Backup & Restore
+
+- **Neon Point-in-Time Branching / Logical Dump:** Use Neon console branches for zero-downtime snapshots before schema releases, or export logically via:
+  ```bash
+  pg_dump "$DB_URL" --format=custom --no-owner --file=signatory-backup-$(date +%F).dump
+  ```
+- **Restore to a Target Database:** Ensure target PostgreSQL has `pg_trgm` privileges (Flyway `V1` enables it) and restore with:
+  ```bash
+  pg_restore --clean --if-exists --no-owner --dbname="$TARGET_DB_URL" signatory-backup-YYYY-MM-DD.dump
+  ```
+- **Document Storage:** When `STORAGE_PROVIDER=local`, back up the directory configured by `STORAGE_DIR` (`./storage`) alongside database dumps; when `STORAGE_PROVIDER=r2` or `s3`, enable bucket versioning on your object bucket.

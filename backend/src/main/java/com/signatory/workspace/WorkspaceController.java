@@ -96,4 +96,21 @@ public class WorkspaceController {
         workspaceService.revokeInvitation(id);
         return ApiResponse.message("Invitation revoked.");
     }
+
+    @GetMapping("/governance")
+    public ApiResponse<WorkspaceService.GovernanceResponse> getGovernance() {
+        return ApiResponse.ok(workspaceService.getGovernance());
+    }
+
+    @PutMapping("/governance")
+    public ApiResponse<WorkspaceService.GovernanceResponse> updateGovernance(
+            @Valid @RequestBody WorkspaceService.UpdateGovernanceRequest request
+    ) {
+        return ApiResponse.ok("Workspace governance updated.", workspaceService.updateGovernance(request));
+    }
+
+    @PostMapping("/impersonate/{userId}")
+    public ApiResponse<WorkspaceService.ImpersonationResponse> impersonate(@PathVariable UUID userId) {
+        return ApiResponse.ok("Scoped impersonation token issued.", workspaceService.impersonateMember(userId));
+    }
 }

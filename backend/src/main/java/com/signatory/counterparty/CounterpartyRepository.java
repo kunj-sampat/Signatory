@@ -29,10 +29,10 @@ public interface CounterpartyRepository extends JpaRepository<Counterparty, UUID
                    cp.risk_rating AS riskRating,
                    cp.status AS status,
                    cp.updated_at AS updatedAt,
-                   COUNT(c.id) FILTER (WHERE c.archived_at IS NULL) AS contractCount,
-                   COALESCE(SUM(c.contract_value) FILTER (WHERE c.archived_at IS NULL), 0) AS totalValue
+                   COUNT(c.id) FILTER (WHERE c.archived_at IS NULL AND c.deleted_at IS NULL) AS contractCount,
+                   COALESCE(SUM(c.contract_value) FILTER (WHERE c.archived_at IS NULL AND c.deleted_at IS NULL), 0) AS totalValue
             FROM counterparties cp
-            LEFT JOIN contracts c ON c.counterparty_id = cp.id AND c.company_id = cp.company_id
+            LEFT JOIN contracts c ON c.counterparty_id = cp.id AND c.company_id = cp.company_id AND c.deleted_at IS NULL
             WHERE cp.company_id = :companyId
               AND (:type IS NULL OR cp.type = :type)
               AND (:status IS NULL OR cp.status = :status)

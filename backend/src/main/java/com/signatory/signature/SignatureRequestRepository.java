@@ -35,7 +35,7 @@ public interface SignatureRequestRepository extends JpaRepository<SignatureReque
                    sr.expires_at AS expiresAt,
                    sr.created_at AS createdAt
             FROM signature_requests sr
-            JOIN contracts c ON c.id = sr.contract_id AND c.company_id = sr.company_id
+            JOIN contracts c ON c.id = sr.contract_id AND c.company_id = sr.company_id AND c.deleted_at IS NULL
             LEFT JOIN counterparties cp ON cp.id = c.counterparty_id
             JOIN users u ON u.id = sr.requested_by
             WHERE sr.company_id = :companyId
@@ -50,7 +50,7 @@ public interface SignatureRequestRepository extends JpaRepository<SignatureReque
             countQuery = """
             SELECT COUNT(*)
             FROM signature_requests sr
-            JOIN contracts c ON c.id = sr.contract_id AND c.company_id = sr.company_id
+            JOIN contracts c ON c.id = sr.contract_id AND c.company_id = sr.company_id AND c.deleted_at IS NULL
             WHERE sr.company_id = :companyId
               AND (:status IS NULL OR sr.status = :status)
               AND (:contractId IS NULL OR sr.contract_id = :contractId)
@@ -86,10 +86,10 @@ public interface SignatureRequestRepository extends JpaRepository<SignatureReque
                    sr.expires_at AS expiresAt,
                    sr.created_at AS createdAt
             FROM signature_requests sr
-            JOIN contracts c ON c.id = sr.contract_id AND c.company_id = sr.company_id
+            JOIN contracts c ON c.id = sr.contract_id AND c.company_id = sr.company_id AND c.deleted_at IS NULL
             LEFT JOIN counterparties cp ON cp.id = c.counterparty_id
             JOIN users u ON u.id = sr.requested_by
-            WHERE sr.company_id = :companyId AND sr.contract_id = :contractId
+            WHERE sr.company_id = :companyId AND sr.contract_id = :contractId AND c.deleted_at IS NULL
             ORDER BY sr.created_at DESC
             """, nativeQuery = true)
     List<SignatureProjection> findByContract(@Param("companyId") UUID companyId, @Param("contractId") UUID contractId);

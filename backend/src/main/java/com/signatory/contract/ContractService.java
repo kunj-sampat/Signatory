@@ -29,7 +29,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.*;
@@ -97,6 +100,24 @@ public class ContractService {
             int page,
             int size
     ) {
+        return list(status, contractType, counterpartyId, ownerId, includeArchived, missingData, null, query, sortBy, sortDir, page, size);
+    }
+
+    @Transactional(readOnly = true)
+    public ContractListBundle list(
+            String status,
+            String contractType,
+            UUID counterpartyId,
+            UUID ownerId,
+            boolean includeArchived,
+            boolean missingData,
+            String tag,
+            String query,
+            String sortBy,
+            String sortDir,
+            int page,
+            int size
+    ) {
         UUID companyId = SecurityUtils.currentCompanyId();
         int safeSize = Math.min(Math.max(size, 1), 100);
         String sortColumn = SORT_COLUMN_MAP.getOrDefault(sortBy, "updated_at");
@@ -111,6 +132,7 @@ public class ContractService {
                 counterpartyId,
                 ownerId,
                 missingData,
+                blankToNull(tag),
                 blankToNull(query),
                 pageable
         ).map(ContractSummaryDto::from);
@@ -172,6 +194,9 @@ public class ContractService {
                 c.getCurrentVersionId(),
                 c.getCurrentVersionNumber(),
                 c.getVersion(),
+                c.getTags(),
+                c.getRiskScore(),
+                c.getRiskLevel(),
                 c.getArchivedAt(),
                 c.getCreatedAt(),
                 c.getUpdatedAt(),
@@ -322,6 +347,173 @@ public class ContractService {
         cacheService.evictCompany(companyId);
     }
 
+    @Transactional
+    public void terminate(UUID id, String reason) {
+        SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER");
+        UUID companyId = SecurityUtils.currentCompanyId();
+        Contract contract = contractRepository.findByIdAndCompanyId(id, companyId)
+                .orElseThrow(() -> new ResourceNotFoundException("Contract not found."));
+        contract.setStatus("TERMINATED");
+        contractRepository.save(contract);
+
+        auditLogService.recordCurrent("CONTRACT_TERMINATED", "CONTRACT", contract.getId(),
+                contract.getContractNumber() + " — " + contract.getTitle(),
+                Map.of("reason", reason != null ? reason.trim() : ""));
+        cacheService.evictCompany(companyId);
+        webhookService.emitEvent(companyId, "contract.terminated", Map.of(
+                "contractId", contract.getId().toString(),
+                "contractNumber", contract.getContractNumber(),
+                "reason", reason != null ? reason.trim() : ""
+        ));
+    }
+
+    @Transactional
+    public void softDelete(UUID id) {
+        SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER");
+        UUID companyId = SecurityUtils.currentCompanyId();
+        Contract contract = contractRepository.findByIdAndCompanyId(id, companyId)
+                .orElseThrow(() -> new ResourceNotFoundException("Contract not found."));
+        contract.setDeletedAt(Instant.now());
+        contract.setDeletedBy(SecurityUtils.currentUserId());
+        contractRepository.save(contract);
+
+        auditLogService.recordCurrent("CONTRACT_DELETED", "CONTRACT", contract.getId(),
+                contract.getContractNumber() + " — " + contract.getTitle(), Map.of());
+        cacheService.evictCompany(companyId);
+    }
+
+    @Transactional
+    public BulkImportResult importContractsCsv(MultipartFile file) {
+        SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER", "EMPLOYEE");
+        if (file == null || file.isEmpty()) {
+            throw new BusinessException("CSV file is required.");
+        }
+        UserPrincipal current = SecurityUtils.currentUser();
+        UUID companyId = current.companyId();
+        int created = 0;
+        List<String> createdIds = new ArrayList<>();
+
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(file.getInputStream(), StandardCharsets.UTF_8))) {
+            String headerLine = reader.readLine();
+            if (headerLine == null || headerLine.isBlank()) {
+                throw new BusinessException("CSV file is empty.");
+            }
+            if (headerLine.startsWith("\uFEFF")) {
+                headerLine = headerLine.substring(1);
+            }
+            List<String> headers = parseCsvRow(headerLine).stream().map(h -> h.trim().toLowerCase()).toList();
+            int idxTitle = headers.indexOf("title");
+            int idxType = headers.indexOf("contracttype");
+            if (idxTitle < 0) {
+                throw new BusinessException("CSV header must include 'title' column.");
+            }
+            int idxValue = headers.indexOf("contractvalue");
+            int idxCurrency = headers.indexOf("currency");
+            int idxStatus = headers.indexOf("status");
+            int idxDept = headers.indexOf("department");
+            int idxNotice = headers.indexOf("noticeperioddays");
+            int idxExpiry = headers.indexOf("expirydate");
+
+            String line;
+            int rowNum = 1;
+            while ((line = reader.readLine()) != null) {
+                if (line.isBlank()) continue;
+                rowNum++;
+                if (rowNum > 201) {
+                    throw new BusinessException("Bulk CSV import supports up to 200 rows per batch.");
+                }
+                List<String> cols = parseCsvRow(line);
+                String title = cell(cols, idxTitle);
+                if (title == null || title.isBlank()) {
+                    throw new BusinessException("Row " + rowNum + ": title is required.");
+                }
+                String type = cell(cols, idxType);
+                if (type == null || !TYPES.contains(type.toUpperCase())) type = "OTHER";
+                else type = type.toUpperCase();
+
+                String status = cell(cols, idxStatus);
+                if (status == null || !STATUSES.contains(status.toUpperCase())) status = "DRAFT";
+                else status = status.toUpperCase();
+
+                BigDecimal val = BigDecimal.ZERO;
+                String rawVal = cell(cols, idxValue);
+                if (rawVal != null && !rawVal.isBlank()) {
+                    val = new BigDecimal(rawVal.trim());
+                }
+
+                String currency = cell(cols, idxCurrency);
+                currency = (currency != null && currency.matches("^[A-Za-z]{3}$")) ? currency.toUpperCase() : "USD";
+
+                int notice = 30;
+                String rawNotice = cell(cols, idxNotice);
+                if (rawNotice != null && !rawNotice.isBlank()) {
+                    notice = Math.max(0, Math.min(365, Integer.parseInt(rawNotice.trim())));
+                }
+
+                LocalDate expiry = null;
+                String rawExpiry = cell(cols, idxExpiry);
+                if (rawExpiry != null && !rawExpiry.isBlank()) {
+                    expiry = LocalDate.parse(rawExpiry.trim());
+                }
+
+                Contract c = new Contract();
+                c.setCompanyId(companyId);
+                c.setContractNumber(generateContractNumber());
+                c.setCreatedBy(current.userId());
+                c.setOwnerId(current.userId());
+                c.setTitle(title.trim());
+                c.setContractType(type);
+                c.setStatus(status);
+                c.setContractValue(val);
+                c.setCurrency(currency);
+                c.setNoticePeriodDays(notice);
+                c.setExpiryDate(expiry);
+                c.setRenewalDate(expiry);
+                c.setDepartment(blankToNull(cell(cols, idxDept)));
+                contractRepository.save(c);
+                created++;
+                createdIds.add(c.getId().toString());
+            }
+        } catch (BusinessException be) {
+            throw be;
+        } catch (Exception ex) {
+            throw new BusinessException("Invalid CSV format: " + ex.getMessage());
+        }
+
+        auditLogService.recordCurrent("CONTRACTS_BULK_IMPORTED", "CONTRACT", null,
+                created + " contracts", Map.of("importedCount", created));
+        cacheService.evictCompany(companyId);
+        return new BulkImportResult(created, createdIds);
+    }
+
+    private List<String> parseCsvRow(String line) {
+        List<String> cells = new ArrayList<>();
+        StringBuilder sb = new StringBuilder();
+        boolean inQuotes = false;
+        for (int i = 0; i < line.length(); i++) {
+            char ch = line.charAt(i);
+            if (ch == '"') {
+                if (inQuotes && i + 1 < line.length() && line.charAt(i + 1) == '"') {
+                    sb.append('"');
+                    i++;
+                } else {
+                    inQuotes = !inQuotes;
+                }
+            } else if (ch == ',' && !inQuotes) {
+                cells.add(sb.toString());
+                sb.setLength(0);
+            } else {
+                sb.append(ch);
+            }
+        }
+        cells.add(sb.toString());
+        return cells;
+    }
+
+    private String cell(List<String> cols, int idx) {
+        return (idx >= 0 && idx < cols.size()) ? cols.get(idx) : null;
+    }
+
     @Transactional(readOnly = true)
     public List<VersionDto> listVersions(UUID contractId) {
         UUID companyId = SecurityUtils.currentCompanyId();
@@ -462,6 +654,16 @@ public class ContractService {
         c.setAutoRenewalTermMonths(req.autoRenewalTermMonths());
         c.setDepartment(blankToNull(req.department()));
         c.setSummary(blankToNull(req.summary()));
+        if (req.tags() != null) {
+            List<String> cleaned = req.tags().stream()
+                    .filter(Objects::nonNull)
+                    .map(String::trim)
+                    .filter(s -> !s.isEmpty() && s.length() <= 40)
+                    .distinct()
+                    .limit(20)
+                    .toList();
+            c.setTags(new ArrayList<>(cleaned));
+        }
     }
 
     private String generateContractNumber() {
@@ -579,11 +781,16 @@ public class ContractService {
             UUID currentVersionId,
             int currentVersionNumber,
             Long version,
+            List<String> tags,
+            Short riskScore,
+            String riskLevel,
             Instant archivedAt,
             Instant createdAt,
             Instant updatedAt,
             List<VersionDto> versions
     ) {}
+
+    public record BulkImportResult(int importedCount, List<String> contractIds) {}
 
     public record ContractUpsertRequest(
             @Size(max = 60) String contractNumber,
@@ -603,6 +810,7 @@ public class ContractService {
             @Min(1) @Max(120) Integer autoRenewalTermMonths,
             @Size(max = 100) String department,
             @Size(max = 4000) String summary,
+            List<String> tags,
             Long version
     ) {}
 }

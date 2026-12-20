@@ -39,7 +39,7 @@ public interface ContractApprovalRepository extends JpaRepository<ContractApprov
                    ca.decided_at AS decidedAt,
                    ca.created_at AS createdAt
             FROM contract_approvals ca
-            JOIN contracts c ON c.id = ca.contract_id AND c.company_id = ca.company_id
+            JOIN contracts c ON c.id = ca.contract_id AND c.company_id = ca.company_id AND c.deleted_at IS NULL
             LEFT JOIN counterparties cp ON cp.id = c.counterparty_id
             JOIN users u_app ON u_app.id = ca.approver_id
             JOIN users u_asg ON u_asg.id = ca.assigned_by
@@ -66,7 +66,7 @@ public interface ContractApprovalRepository extends JpaRepository<ContractApprov
                    ca.decided_at AS decidedAt,
                    ca.created_at AS createdAt
             FROM contract_approvals ca
-            JOIN contracts c ON c.id = ca.contract_id AND c.company_id = ca.company_id
+            JOIN contracts c ON c.id = ca.contract_id AND c.company_id = ca.company_id AND c.deleted_at IS NULL
             LEFT JOIN counterparties cp ON cp.id = c.counterparty_id
             JOIN users u_app ON u_app.id = ca.approver_id
             JOIN users u_asg ON u_asg.id = ca.assigned_by
@@ -82,7 +82,7 @@ public interface ContractApprovalRepository extends JpaRepository<ContractApprov
             countQuery = """
             SELECT COUNT(*)
             FROM contract_approvals ca
-            JOIN contracts c ON c.id = ca.contract_id AND c.company_id = ca.company_id
+            JOIN contracts c ON c.id = ca.contract_id AND c.company_id = ca.company_id AND c.deleted_at IS NULL
             JOIN users u_app ON u_app.id = ca.approver_id
             WHERE ca.company_id = :companyId
               AND (:status IS NULL OR ca.status = :status)

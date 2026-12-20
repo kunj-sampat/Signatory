@@ -51,6 +51,10 @@ public class Obligation {
     @Column(name = "created_by", nullable = false)
     private UUID createdBy;
 
+    @Version
+    @Column(nullable = false)
+    private Long version;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 

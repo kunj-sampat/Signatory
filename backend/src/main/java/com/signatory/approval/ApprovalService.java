@@ -300,6 +300,67 @@ public class ApprovalService {
     }
 
     @Transactional
+    public ApprovalQueueItemDto delegate(UUID approvalId, DelegateApprovalRequest req) {
+        SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER", "APPROVER");
+        UserPrincipal current = SecurityUtils.currentUser();
+        UUID companyId = current.companyId();
+
+        ContractApproval approval = approvalRepository.findByIdAndCompanyId(approvalId, companyId)
+                .orElseThrow(() -> new ResourceNotFoundException("Approval task not found."));
+        if (!"PENDING".equals(approval.getStatus())) {
+            throw new BusinessException("Only pending approvals can be delegated.");
+        }
+        if ("APPROVER".equals(current.role()) && !approval.getApproverId().equals(current.userId())) {
+            throw new ForbiddenException("You can only delegate approvals assigned to you.");
+        }
+        if (req.newApproverId().equals(approval.getApproverId())) {
+            throw new BusinessException("Select a different workspace member to delegate to.");
+        }
+
+        UserAccount delegate = userRepository.findByIdAndCompanyId(req.newApproverId(), companyId)
+                .orElseThrow(() -> new BusinessException("Target approver does not belong to this workspace."));
+        if (!"ACTIVE".equals(delegate.getStatus()) || !List.of("ADMIN", "LEGAL_MANAGER", "APPROVER").contains(delegate.getRole())) {
+            throw new BusinessException("Target member is not an active approval-eligible user.");
+        }
+
+        Contract contract = contractRepository.findByIdAndCompanyId(approval.getContractId(), companyId)
+                .orElseThrow(() -> new ResourceNotFoundException("Contract not found."));
+
+        UUID previousApproverId = approval.getApproverId();
+        approval.setDelegatedFrom(previousApproverId);
+        approval.setDelegatedReason(blankToNull(req.reason()));
+        approval.setApproverId(delegate.getId());
+        approval.setNotifiedAt(Instant.now());
+        approvalRepository.save(approval);
+
+        String note = "Delegated from previous approver to " + delegate.getFullName() +
+                (req.reason() != null && !req.reason().isBlank() ? ": " + req.reason().trim() : "");
+        recordHistory(companyId, contract.getId(), approval.getId(), current.userId(), "DELEGATED", note);
+
+        notificationService.notifyUser(
+                companyId, delegate.getId(), "APPROVAL",
+                "Approval delegated: " + contract.getContractNumber(),
+                current.fullName() + " delegated approval of \"" + contract.getTitle() + "\" to you.",
+                "CONTRACT", contract.getId()
+        );
+        emailService.sendApprovalNotification(
+                delegate.getEmail(), delegate.getFullName(),
+                contract.getContractNumber(), contract.getTitle(),
+                "Approval delegated to you",
+                current.fullName() + " delegated approval responsibility for this agreement to you."
+        );
+
+        auditLogService.recordCurrent("APPROVAL_DELEGATED", "CONTRACT", contract.getId(),
+                contract.getContractNumber() + " -> " + delegate.getFullName(),
+                Map.of("approvalId", approval.getId().toString(), "newApproverId", delegate.getId().toString()));
+        cacheService.evictCompany(companyId);
+
+        return approvalRepository.findProjectionById(companyId, approval.getId())
+                .map(ApprovalQueueItemDto::from)
+                .orElseThrow();
+    }
+
+    @Transactional
     public List<ApprovalHistoryDto> addComment(UUID contractId, ApprovalCommentRequest req) {
         SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER", "APPROVER", "EMPLOYEE");
         UserPrincipal current = SecurityUtils.currentUser();
@@ -342,6 +403,11 @@ public class ApprovalService {
     public record ApprovalDecisionRequest(
             @NotNull String decision,
             @Size(max = 2000) String comment
+    ) {}
+
+    public record DelegateApprovalRequest(
+            @NotNull UUID newApproverId,
+            @Size(max = 500) String reason
     ) {}
 
     public record ApprovalCommentRequest(

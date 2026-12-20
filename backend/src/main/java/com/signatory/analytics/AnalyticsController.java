@@ -32,6 +32,16 @@ public class AnalyticsController {
         return ApiResponse.ok(analyticsService.getReport());
     }
 
+    @GetMapping("/export.json")
+    public ResponseEntity<java.util.List<java.util.Map<String, Object>>> exportJson() {
+        String filename = "signatory-contracts-export-" + LocalDate.now() + ".json";
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, DownloadHeaderUtil.contentDisposition("attachment", filename))
+                .header("X-Content-Type-Options", "nosniff")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(analyticsService.exportContractsJson());
+    }
+
     @GetMapping("/export.csv")
     public ResponseEntity<byte[]> exportCsv() {
         String csv = analyticsService.exportContractsCsv();

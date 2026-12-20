@@ -1,13 +1,16 @@
 package com.signatory.workspace;
 
 import com.signatory.audit.AuditLogService;
+import com.signatory.auth.RefreshTokenRepository;
 import com.signatory.common.BusinessException;
+import com.signatory.common.ForbiddenException;
 import com.signatory.common.PageResponse;
 import com.signatory.common.ResourceNotFoundException;
 import com.signatory.common.WorkspaceCacheService;
 import com.signatory.config.AppProperties;
 import com.signatory.email.EmailService;
 import com.signatory.security.JwtService;
+import com.signatory.security.PasswordPolicy;
 import com.signatory.security.SecurityUtils;
 import com.signatory.security.UserPrincipal;
 import jakarta.persistence.criteria.Predicate;
@@ -39,6 +42,7 @@ public class WorkspaceService {
     private final UserAccountRepository userRepository;
     private final SavedViewRepository savedViewRepository;
     private final WorkspaceInvitationRepository invitationRepository;
+    private final RefreshTokenRepository refreshTokenRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
     private final EmailService emailService;
@@ -51,6 +55,7 @@ public class WorkspaceService {
             UserAccountRepository userRepository,
             SavedViewRepository savedViewRepository,
             WorkspaceInvitationRepository invitationRepository,
+            RefreshTokenRepository refreshTokenRepository,
             PasswordEncoder passwordEncoder,
             JwtService jwtService,
             EmailService emailService,
@@ -62,6 +67,7 @@ public class WorkspaceService {
         this.userRepository = userRepository;
         this.savedViewRepository = savedViewRepository;
         this.invitationRepository = invitationRepository;
+        this.refreshTokenRepository = refreshTokenRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
         this.emailService = emailService;
@@ -143,6 +149,7 @@ public class WorkspaceService {
     @Transactional
     public UserResponse createWorkspaceUser(CreateUserRequest req) {
         SecurityUtils.requireAnyRole("ADMIN");
+        PasswordPolicy.validate(req.temporaryPassword());
         UUID companyId = SecurityUtils.currentCompanyId();
         String normalizedEmail = req.email().trim().toLowerCase();
 
@@ -195,14 +202,20 @@ public class WorkspaceService {
             }
         }
 
+        boolean revokeSessions = !"ACTIVE".equals(req.status()) || !req.role().equals(target.getRole());
+
         target.setFullName(req.fullName().trim());
         target.setJobTitle(req.jobTitle() != null ? req.jobTitle().trim() : null);
         target.setRole(req.role());
         target.setStatus(req.status());
         userRepository.save(target);
 
+        if (revokeSessions) {
+            refreshTokenRepository.revokeAllForUser(target.getId());
+        }
+
         auditLogService.recordCurrent("USER_UPDATED", "USER", target.getId(), target.getEmail(),
-                Map.of("role", target.getRole(), "status", target.getStatus()));
+                Map.of("role", target.getRole(), "status", target.getStatus(), "sessionsRevoked", revokeSessions));
         cacheService.evictCompany(companyId);
 
         return UserResponse.from(target);
@@ -311,6 +324,65 @@ public class WorkspaceService {
         auditLogService.recordCurrent("INVITATION_REVOKED", "USER", inv.getId(), inv.getEmail(), Map.of());
     }
 
+    @Transactional(readOnly = true)
+    public GovernanceResponse getGovernance() {
+        SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER");
+        Company company = companyRepository.findById(SecurityUtils.currentCompanyId())
+                .orElseThrow(() -> new ResourceNotFoundException("Company workspace not found."));
+        return new GovernanceResponse(
+                company.getRetentionDays(),
+                company.getFeatureFlags(),
+                properties.security().impersonationEnabled()
+        );
+    }
+
+    @Transactional
+    public GovernanceResponse updateGovernance(UpdateGovernanceRequest req) {
+        SecurityUtils.requireAnyRole("ADMIN");
+        Company company = companyRepository.findById(SecurityUtils.currentCompanyId())
+                .orElseThrow(() -> new ResourceNotFoundException("Company workspace not found."));
+        company.setRetentionDays(req.retentionDays());
+        if (req.featureFlags() != null) {
+            company.setFeatureFlags(req.featureFlags());
+        }
+        companyRepository.save(company);
+        auditLogService.recordCurrent("WORKSPACE_GOVERNANCE_UPDATED", "COMPANY", company.getId(), company.getName(),
+                Map.of("retentionDays", company.getRetentionDays(), "featureFlags", company.getFeatureFlags()));
+        return new GovernanceResponse(
+                company.getRetentionDays(),
+                company.getFeatureFlags(),
+                properties.security().impersonationEnabled()
+        );
+    }
+
+    @Transactional
+    public ImpersonationResponse impersonateMember(UUID targetUserId) {
+        SecurityUtils.requireAnyRole("ADMIN");
+        if (!properties.security().impersonationEnabled()) {
+            throw new ForbiddenException("Admin impersonation is disabled by system policy.");
+        }
+        UserPrincipal admin = SecurityUtils.currentUser();
+        if (admin.userId().equals(targetUserId)) {
+            throw new BusinessException("Cannot impersonate your own active account.");
+        }
+        UserAccount target = userRepository.findByIdAndCompanyId(targetUserId, admin.companyId())
+                .orElseThrow(() -> new ResourceNotFoundException("Workspace member not found."));
+        if (!"ACTIVE".equals(target.getStatus())) {
+            throw new BusinessException("Cannot impersonate a non-active user account.");
+        }
+
+        UserPrincipal targetPrincipal = new UserPrincipal(
+                target.getId(), target.getCompanyId(), target.getEmail(), target.getFullName(), target.getRole()
+        );
+        int ttl = properties.security().impersonationTtlMinutes();
+        String token = jwtService.generateImpersonationToken(targetPrincipal, admin.userId(), ttl);
+
+        auditLogService.recordCurrent("ADMIN_IMPERSONATION_STARTED", "USER", target.getId(), target.getEmail(),
+                Map.of("targetRole", target.getRole(), "ttlMinutes", ttl));
+
+        return new ImpersonationResponse(token, target.getId(), target.getEmail(), target.getRole(), ttl);
+    }
+
     private String blankToNull(String val) {
         return (val == null || val.isBlank()) ? null : val.trim();
     }
@@ -417,4 +489,8 @@ public class WorkspaceService {
             Instant createdAt,
             String inviteLinkPreview
     ) {}
+
+    public record GovernanceResponse(int retentionDays, Map<String, Object> featureFlags, boolean impersonationAllowed) {}
+    public record UpdateGovernanceRequest(@Min(30) @Max(3650) int retentionDays, Map<String, Object> featureFlags) {}
+    public record ImpersonationResponse(String accessToken, UUID targetUserId, String targetEmail, String targetRole, int expiresInMinutes) {}
 }

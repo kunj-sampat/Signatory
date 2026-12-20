@@ -5,6 +5,10 @@ import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
 @RestController
 @RequestMapping("/api/v1/auth")
 public class AuthController {
@@ -89,5 +93,29 @@ public class AuthController {
     @PostMapping("/accept-invitation")
     public ApiResponse<AuthService.AuthResponse> acceptInvitation(@Valid @RequestBody AuthService.AcceptInvitationRequest request) {
         return ApiResponse.ok("Invitation accepted. Welcome to Signatory.", authService.acceptInvitation(request));
+    }
+
+    @GetMapping("/sessions")
+    public ApiResponse<List<AuthService.SessionItemDto>> listSessions() {
+        return ApiResponse.ok(authService.listSessions());
+    }
+
+    @DeleteMapping("/sessions/{id}")
+    public ApiResponse<Void> revokeSession(@PathVariable UUID id) {
+        authService.revokeSession(id);
+        return ApiResponse.message("Session revoked.");
+    }
+
+    @PostMapping("/sessions/revoke-others")
+    public ApiResponse<Map<String, Integer>> revokeOtherSessions(
+            @RequestBody(required = false) AuthService.RevokeOthersRequest request
+    ) {
+        int revoked = authService.revokeOtherSessions(request != null ? request.currentRefreshToken() : null);
+        return ApiResponse.ok("Revoked other active sessions.", Map.of("revokedCount", revoked));
+    }
+
+    @GetMapping("/export-my-data")
+    public ApiResponse<AuthService.ExportMyDataDto> exportMyData() {
+        return ApiResponse.ok(authService.exportMyData());
     }
 }

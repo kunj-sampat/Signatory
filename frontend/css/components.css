@@ -674,7 +674,10 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 24px 16px;
+    padding: 28px 16px;
+    background:
+        radial-gradient(ellipse 70% 50% at 50% 0%, rgba(37, 99, 235, 0.055), transparent 70%),
+        var(--bg-app);
 }
 
 .auth-card {
@@ -686,6 +689,10 @@
     padding: 30px;
     box-shadow: var(--shadow-md);
     animation: modalPop 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.auth-card.auth-card-wide {
+    max-width: 540px;
 }
 
 .brand-lockup {

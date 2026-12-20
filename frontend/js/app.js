@@ -141,6 +141,7 @@ async function handleLogout() {
 
 function renderLanding() {
     unmountChatbot();
+    window.scrollTo({ top: 0, behavior: 'auto' });
     renderLandingPage(root, {
         onNavigateAuth: (mode) => {
             appState.authMode = mode;

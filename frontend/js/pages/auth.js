@@ -186,7 +186,8 @@ export async function renderAuthPage(root, { mode = 'login', token = '', onSucce
         `;
     }
 
-    root.innerHTML = `<div class="auth-shell"><div class="auth-card">${headerHtml}${bodyHtml}</div></div>`;
+    window.scrollTo({ top: 0, behavior: 'auto' });
+    root.innerHTML = `<div class="auth-shell is-entering"><div class="auth-card ${mode === 'register' ? 'auth-card-wide' : ''}">${headerHtml}${bodyHtml}</div></div>`;
 
     document.getElementById('auth-home-link')?.addEventListener('click', (e) => { e.preventDefault(); onSwitchMode('landing'); });
     document.getElementById('auth-overview-btn')?.addEventListener('click', (e) => { e.preventDefault(); onSwitchMode('landing'); });

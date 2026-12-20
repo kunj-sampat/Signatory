@@ -12,9 +12,14 @@ import com.signatory.integration.AutomationWebhookService;
 import com.signatory.notification.NotificationService;
 import com.signatory.obligation.ObligationRepository;
 import com.signatory.security.SecurityUtils;
+import com.signatory.workspace.UserAccount;
+import com.signatory.workspace.UserAccountRepository;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
@@ -36,7 +41,7 @@ import java.util.UUID;
 public class RenewalService {
 
     private static final Logger log = LoggerFactory.getLogger(RenewalService.class);
-    private static final List<Integer> REMINDER_WINDOWS = List.of(30, 14, 7, 1);
+    private static final List<Integer> REMINDER_WINDOWS = List.of(90, 60, 30, 7);
 
     @PersistenceContext
     private EntityManager em;
@@ -44,6 +49,7 @@ public class RenewalService {
     private final ContractRepository contractRepository;
     private final ObligationRepository obligationRepository;
     private final RenewalReminderLogRepository reminderLogRepository;
+    private final UserAccountRepository userRepository;
     private final NotificationService notificationService;
     private final EmailService emailService;
     private final AuditLogService auditLogService;
@@ -54,6 +60,7 @@ public class RenewalService {
             ContractRepository contractRepository,
             ObligationRepository obligationRepository,
             RenewalReminderLogRepository reminderLogRepository,
+            UserAccountRepository userRepository,
             NotificationService notificationService,
             EmailService emailService,
             AuditLogService auditLogService,
@@ -63,6 +70,7 @@ public class RenewalService {
         this.contractRepository = contractRepository;
         this.obligationRepository = obligationRepository;
         this.reminderLogRepository = reminderLogRepository;
+        this.userRepository = userRepository;
         this.notificationService = notificationService;
         this.emailService = emailService;
         this.auditLogService = auditLogService;
@@ -276,7 +284,7 @@ public class RenewalService {
                   AND c.archived_at IS NULL
                   AND c.status IN ('ACTIVE', 'EXPIRING_SOON', 'APPROVED')
                   AND u.status = 'ACTIVE'
-                  AND COALESCE(c.renewal_date, c.expiry_date) BETWEEN CURRENT_DATE AND CURRENT_DATE + 30
+                  AND COALESCE(c.renewal_date, c.expiry_date) BETWEEN CURRENT_DATE AND CURRENT_DATE + 90
                 """).getResultList();
 
         int remindersSent = 0;
@@ -302,40 +310,34 @@ public class RenewalService {
 
             if (matchedWindow == null) continue;
 
-            boolean alreadySent = reminderLogRepository
-                    .existsByContractIdAndReminderWindowDaysAndTargetDateAndRecipientEmail(
-                            contractId, matchedWindow, targetDate, ownerEmail
-                    );
-            if (alreadySent) continue;
+            // Skip snoozed contracts unless this is the final 7-day unacknowledged window
+            if (matchedWindow > 7 && reminderLogRepository.isCurrentlySnoozed(contractId, today)) {
+                continue;
+            }
 
-            RenewalReminderLog logEntry = new RenewalReminderLog();
-            logEntry.setCompanyId(companyId);
-            logEntry.setContractId(contractId);
-            logEntry.setReminderWindowDays(matchedWindow);
-            logEntry.setTargetDate(targetDate);
-            logEntry.setRecipientEmail(ownerEmail);
-            reminderLogRepository.save(logEntry);
+            boolean priorUnack = reminderLogRepository.hasUnacknowledgedPriorAlert(contractId, matchedWindow);
+            boolean escalate = matchedWindow <= 7 || priorUnack;
+            short escLevel = (short) (matchedWindow <= 7 ? 2 : (priorUnack ? 1 : 0));
 
             String reminderType = "AUTO_RENEW".equals(renewalType) ? "Renewal" : "Expiry";
-            notificationService.notifyUser(
-                    companyId, ownerId, "RENEWAL",
-                    reminderType + " reminder: " + contractNumber,
-                    "\"" + title + "\" reaches its " + reminderType.toLowerCase() + " date on " + targetDate + " (" + daysRemaining + " days).",
-                    "CONTRACT", contractId
-            );
 
-            emailService.sendRenewalOrExpiryReminder(
-                    ownerEmail, ownerName, contractNumber, title, counterparty, targetDate, daysRemaining, reminderType
-            );
-            webhookService.emitEvent(companyId, "contract.expiring", Map.of(
-                    "contractId", contractId.toString(),
-                    "contractNumber", contractNumber,
-                    "title", title,
-                    "targetDate", targetDate.toString(),
-                    "daysRemaining", daysRemaining,
-                    "reminderType", reminderType
-            ));
-            remindersSent++;
+            if (dispatchReminderIfNew(companyId, contractId, matchedWindow, targetDate, ownerId,
+                    ownerEmail, ownerName, contractNumber, title, counterparty, daysRemaining, reminderType, escLevel)) {
+                remindersSent++;
+            }
+
+            // Escalate to all active company Admins at 7-day cutoff or when prior alerts were ignored
+            if (escalate) {
+                List<UserAccount> admins = userRepository.findByCompanyIdAndRoleAndStatus(companyId, "ADMIN", "ACTIVE");
+                for (UserAccount admin : admins) {
+                    if (admin.getId().equals(ownerId)) continue;
+                    if (dispatchReminderIfNew(companyId, contractId, matchedWindow, targetDate, admin.getId(),
+                            admin.getEmail(), admin.getFullName(), contractNumber, title, counterparty,
+                            daysRemaining, reminderType + " [ESCALATION]", escLevel)) {
+                        remindersSent++;
+                    }
+                }
+            }
         }
 
         if (overdueObligations > 0 || expiredContracts > 0 || expiringSoonContracts > 0 || remindersSent > 0 || expiredSignatures > 0 || expiredInvitations > 0) {
@@ -347,6 +349,134 @@ public class RenewalService {
         em.createNativeQuery("DELETE FROM refresh_tokens WHERE expires_at < NOW() - INTERVAL '1 day'").executeUpdate();
         em.createNativeQuery("DELETE FROM email_verification_tokens WHERE expires_at < NOW() - INTERVAL '1 day'").executeUpdate();
         em.createNativeQuery("DELETE FROM password_reset_tokens WHERE expires_at < NOW() - INTERVAL '1 day'").executeUpdate();
+    }
+
+    private boolean dispatchReminderIfNew(
+            UUID companyId,
+            UUID contractId,
+            int matchedWindow,
+            LocalDate targetDate,
+            UUID recipientUserId,
+            String recipientEmail,
+            String recipientName,
+            String contractNumber,
+            String title,
+            String counterparty,
+            int daysRemaining,
+            String reminderType,
+            short escalationLevel
+    ) {
+        boolean alreadySent = reminderLogRepository
+                .existsByContractIdAndReminderWindowDaysAndTargetDateAndRecipientEmail(
+                        contractId, matchedWindow, targetDate, recipientEmail
+                );
+        if (alreadySent) {
+            return false;
+        }
+
+        RenewalReminderLog logEntry = new RenewalReminderLog();
+        logEntry.setCompanyId(companyId);
+        logEntry.setContractId(contractId);
+        logEntry.setReminderWindowDays(matchedWindow);
+        logEntry.setTargetDate(targetDate);
+        logEntry.setRecipientEmail(recipientEmail);
+        logEntry.setEscalationLevel(escalationLevel);
+        logEntry.setChannel("BOTH");
+        logEntry.setStatus("SENT");
+        reminderLogRepository.save(logEntry);
+
+        String prefix = escalationLevel > 0 ? "ESCALATION (" + matchedWindow + "d): " : matchedWindow + "-day ";
+        notificationService.notifyUser(
+                companyId, recipientUserId, "RENEWAL",
+                prefix + reminderType + " · " + contractNumber,
+                "\"" + title + "\" reaches its " + reminderType.toLowerCase() + " date on " + targetDate + " (" + daysRemaining + " days).",
+                "CONTRACT", contractId
+        );
+
+        emailService.sendRenewalOrExpiryReminder(
+                recipientEmail, recipientName, contractNumber, title, counterparty, targetDate, daysRemaining, reminderType
+        );
+        webhookService.emitEvent(companyId, "contract.expiring", Map.of(
+                "contractId", contractId.toString(),
+                "contractNumber", contractNumber,
+                "title", title,
+                "targetDate", targetDate.toString(),
+                "daysRemaining", daysRemaining,
+                "reminderType", reminderType,
+                "escalationLevel", escalationLevel
+        ));
+        return true;
+    }
+
+    @Transactional(readOnly = true)
+    @SuppressWarnings("unchecked")
+    public List<RenewalAlertDto> listAlerts(UUID contractId) {
+        UUID companyId = SecurityUtils.currentCompanyId();
+        List<RenewalReminderLog> logs = contractId != null
+                ? reminderLogRepository.findByCompanyIdAndContractIdOrderBySentAtDesc(companyId, contractId)
+                : reminderLogRepository.findTop100ByCompanyIdOrderBySentAtDesc(companyId);
+
+        if (logs.isEmpty()) return List.of();
+
+        List<Object[]> cRows = em.createNativeQuery("""
+                SELECT id, contract_number, title FROM contracts
+                WHERE company_id = :cid AND deleted_at IS NULL
+                """).setParameter("cid", companyId).getResultList();
+        java.util.Map<UUID, String[]> cMap = new java.util.HashMap<>();
+        for (Object[] r : cRows) {
+            cMap.put((UUID) r[0], new String[]{(String) r[1], (String) r[2]});
+        }
+
+        return logs.stream().map(l -> {
+            String[] info = cMap.getOrDefault(l.getContractId(), new String[]{"CTR", "Contract"});
+            return new RenewalAlertDto(
+                    l.getId(), l.getContractId(), info[0], info[1],
+                    l.getReminderWindowDays(), l.getTargetDate(), l.getRecipientEmail(),
+                    l.getEscalationLevel(), l.getChannel(), l.getStatus(),
+                    l.getSnoozedUntil(), l.getAckNote(), l.getAcknowledgedAt(), l.getSentAt()
+            );
+        }).toList();
+    }
+
+    @Transactional
+    public RenewalAlertDto acknowledgeAlert(UUID alertId, String note) {
+        SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER", "EMPLOYEE", "APPROVER");
+        UUID companyId = SecurityUtils.currentCompanyId();
+        RenewalReminderLog alert = reminderLogRepository.findByIdAndCompanyId(alertId, companyId)
+                .orElseThrow(() -> new ResourceNotFoundException("Renewal alert not found."));
+        alert.setStatus("ACKNOWLEDGED");
+        alert.setAcknowledgedBy(SecurityUtils.currentUserId());
+        alert.setAcknowledgedAt(Instant.now());
+        alert.setAckNote(note != null && !note.isBlank() ? note.trim() : null);
+        reminderLogRepository.save(alert);
+
+        auditLogService.recordCurrent("RENEWAL_ALERT_ACKNOWLEDGED", "CONTRACT", alert.getContractId(),
+                alert.getReminderWindowDays() + "d alert -> " + alert.getRecipientEmail(),
+                Map.of("alertId", alert.getId().toString(), "note", alert.getAckNote() != null ? alert.getAckNote() : ""));
+        return listAlerts(alert.getContractId()).stream()
+                .filter(a -> a.id().equals(alertId)).findFirst().orElseThrow();
+    }
+
+    @Transactional
+    public RenewalAlertDto snoozeAlert(UUID alertId, int snoozeDays, String note) {
+        SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER", "EMPLOYEE");
+        UUID companyId = SecurityUtils.currentCompanyId();
+        RenewalReminderLog alert = reminderLogRepository.findByIdAndCompanyId(alertId, companyId)
+                .orElseThrow(() -> new ResourceNotFoundException("Renewal alert not found."));
+        int clampedDays = Math.max(1, Math.min(snoozeDays, 30));
+        LocalDate until = LocalDate.now().plusDays(clampedDays);
+        alert.setStatus("SNOOZED");
+        alert.setSnoozedUntil(until);
+        alert.setAcknowledgedBy(SecurityUtils.currentUserId());
+        alert.setAcknowledgedAt(Instant.now());
+        alert.setAckNote(note != null && !note.isBlank() ? note.trim() : "Snoozed " + clampedDays + " days");
+        reminderLogRepository.save(alert);
+
+        auditLogService.recordCurrent("RENEWAL_ALERT_SNOOZED", "CONTRACT", alert.getContractId(),
+                alert.getReminderWindowDays() + "d alert snoozed until " + until,
+                Map.of("alertId", alert.getId().toString(), "snoozeDays", clampedDays));
+        return listAlerts(alert.getContractId()).stream()
+                .filter(a -> a.id().equals(alertId)).findFirst().orElseThrow();
     }
 
     private LocalDate toLocalDate(Object val) {
@@ -389,4 +519,13 @@ public class RenewalService {
     ) {}
 
     public record RenewalBundleDto(RenewalStatsDto stats, PageResponse<RenewalItemDto> renewals) {}
+
+    public record AcknowledgeAlertRequest(@Size(max = 500) String note) {}
+    public record SnoozeAlertRequest(@Min(1) @Max(30) int snoozeDays, @Size(max = 500) String note) {}
+    public record RenewalAlertDto(
+            UUID id, UUID contractId, String contractNumber, String contractTitle,
+            int reminderWindowDays, LocalDate targetDate, String recipientEmail,
+            short escalationLevel, String channel, String status,
+            LocalDate snoozedUntil, String ackNote, Instant acknowledgedAt, Instant sentAt
+    ) {}
 }

@@ -6,6 +6,7 @@ import { renderLandingPage } from './pages/landing.js';
 import { renderAuthPage } from './pages/auth.js';
 import { renderDashboardPage } from './pages/dashboard.js';
 import { renderContractsPage, openContractDetailDrawer } from './pages/contracts.js';
+import { renderTemplatesPage } from './pages/templates.js';
 import { renderCounterpartiesPage } from './pages/counterparties.js';
 import { renderApprovalsPage } from './pages/approvals.js';
 import { renderObligationsPage } from './pages/obligations.js';
@@ -17,7 +18,7 @@ import { renderSettingsPage } from './pages/settings.js';
 import { renderSignaturesPage, renderPublicSignPage } from './pages/signatures.js';
 
 const VALID_ROUTES = new Set([
-    'today', 'contracts', 'counterparties', 'obligations',
+    'today', 'contracts', 'templates', 'counterparties', 'obligations',
     'approvals', 'signatures', 'renewals', 'compare', 'analytics', 'audit', 'settings'
 ]);
 
@@ -29,6 +30,7 @@ const appState = {
     unreadCount: 0,
     urgentCallout: null,
     contractFilters: {},
+    selectedCounterpartyId: null,
     compareVersions: null
 };
 
@@ -100,8 +102,16 @@ function handleNavigate(route) {
     if (!VALID_ROUTES.has(route)) route = 'today';
     appState.route = route;
     appState.contractFilters = {};
+    appState.selectedCounterpartyId = null;
     appState.compareVersions = null;
     window.location.hash = route;
+    renderWorkspace();
+}
+
+function handleOpenCounterparty(counterpartyId) {
+    appState.route = 'counterparties';
+    appState.selectedCounterpartyId = counterpartyId;
+    window.location.hash = 'counterparties';
     renderWorkspace();
 }
 
@@ -118,6 +128,7 @@ function handleOpenContract(contractId) {
         canEdit: ['ADMIN', 'LEGAL_MANAGER', 'EMPLOYEE'].includes(role),
         canArchive: ['ADMIN', 'LEGAL_MANAGER'].includes(role),
         onChanged: () => renderWorkspace(),
+        onOpenCounterparty: handleOpenCounterparty,
         onNavigateToCompare: (leftVersionId, rightVersionId) => {
             appState.compareVersions = { leftVersionId, rightVersionId };
             appState.route = 'compare';
@@ -220,6 +231,7 @@ async function renderWorkspace() {
         session,
         onNavigate: handleNavigate,
         onOpenContract: handleOpenContract,
+        onOpenCounterparty: handleOpenCounterparty,
         onSessionRefresh: refreshSessionInfo
     };
 
@@ -236,6 +248,7 @@ async function renderWorkspace() {
             await renderContractsPage(pageEl, {
                 session,
                 initialFilters: appState.contractFilters,
+                onOpenCounterparty: handleOpenCounterparty,
                 onNavigateToCompare: (leftVersionId, rightVersionId) => {
                     appState.compareVersions = { leftVersionId, rightVersionId };
                     appState.route = 'compare';
@@ -244,8 +257,11 @@ async function renderWorkspace() {
                 }
             });
             break;
+        case 'templates':
+            await renderTemplatesPage(pageEl, ctx);
+            break;
         case 'counterparties':
-            await renderCounterpartiesPage(pageEl, ctx);
+            await renderCounterpartiesPage(pageEl, { ...ctx, initialCounterpartyId: appState.selectedCounterpartyId });
             break;
         case 'obligations':
             await renderObligationsPage(pageEl, ctx);

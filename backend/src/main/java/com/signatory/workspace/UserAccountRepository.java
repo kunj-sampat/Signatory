@@ -17,5 +17,7 @@ public interface UserAccountRepository extends JpaRepository<UserAccount, UUID>,
 
     List<UserAccount> findByCompanyIdAndStatusOrderByFullNameAsc(UUID companyId, String status);
 
+    List<UserAccount> findByCompanyIdAndRoleAndStatus(UUID companyId, String role, String status);
+
     long countByCompanyIdAndRoleAndStatus(UUID companyId, String role, String status);
 }

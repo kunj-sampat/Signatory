@@ -4,8 +4,9 @@ import { renderKpiStrip } from '../components/kpiStrip.js';
 import { openDrawer, openModal, closeOverlay } from '../components/modal.js';
 import { showToast } from '../components/toast.js';
 import { setChatbotContractContext } from '../components/chatbot.js';
+import { openClausePickerModal } from './templates.js';
 
-export async function renderContractsPage(container, { session, initialFilters = {}, onNavigateToCompare }) {
+export async function renderContractsPage(container, { session, initialFilters = {}, onNavigateToCompare, onOpenCounterparty }) {
     const user = session?.user || {};
     const canEdit = ['ADMIN', 'LEGAL_MANAGER', 'EMPLOYEE'].includes(user.role);
     const canArchive = ['ADMIN', 'LEGAL_MANAGER'].includes(user.role);
@@ -115,6 +116,7 @@ export async function renderContractsPage(container, { session, initialFilters =
                 <div class="header-actions">
                     <button type="button" class="btn btn-secondary" id="ctr-export-btn">Export CSV</button>
                     <button type="button" class="btn btn-secondary" id="ctr-export-xlsx-btn">Export Excel</button>
+                    ${canEdit ? `<button type="button" class="btn btn-secondary" id="ctr-import-btn">Import CSV / Excel</button>` : ''}
                     ${canEdit ? `<button type="button" class="btn btn-primary" id="ctr-add-btn">+ Add contract</button>` : ''}
                 </div>
             </div>
@@ -167,7 +169,11 @@ export async function renderContractsPage(container, { session, initialFilters =
                                         <div class="fw-500">${esc(c.title)}</div>
                                         <div class="muted" style="font-size:12px;">${esc(c.contractNumber)} &middot; ${esc(c.contractType.replace(/_/g, ' '))}${c.currentVersionNumber > 0 ? ` &middot; v${c.currentVersionNumber}` : ''}</div>
                                     </td>
-                                    <td class="text-secondary">${esc(c.counterpartyName)}</td>
+                                    <td class="text-secondary">
+                                        ${c.counterpartyId && onOpenCounterparty
+                                            ? `<button type="button" class="btn btn-ghost btn-sm ctr-cp-link" data-cpid="${esc(c.counterpartyId)}" style="padding:0;font-weight:500;color:var(--accent-blue);text-align:left;">${esc(c.counterpartyName)}</button>`
+                                            : esc(c.counterpartyName)}
+                                    </td>
                                     <td class="tabular">${c.contractValue > 0 ? fmtMoney(c.contractValue, c.currency) : '<span class="muted">—</span>'}</td>
                                     <td>${statusPill(c.status)}</td>
                                     <td class="tabular text-secondary">${fmtDate(c.signedDate || c.effectiveDate)}</td>
@@ -214,6 +220,10 @@ export async function renderContractsPage(container, { session, initialFilters =
         document.getElementById('ctr-prev-btn')?.addEventListener('click', () => { state.page = Math.max(0, state.page - 1); load(); });
         document.getElementById('ctr-next-btn')?.addEventListener('click', () => { state.page += 1; load(); });
         document.getElementById('ctr-add-btn')?.addEventListener('click', () => openContractFormModal(null, load));
+        document.getElementById('ctr-import-btn')?.addEventListener('click', () => openBulkImportModal(load));
+        container.querySelectorAll('.ctr-cp-link').forEach(btn => {
+            btn.addEventListener('click', () => onOpenCounterparty && onOpenCounterparty(btn.dataset.cpid));
+        });
         document.getElementById('ctr-export-btn')?.addEventListener('click', async () => {
             try {
                 await api.download('/api/v1/analytics/export.csv', 'signatory-contracts-export.csv');
@@ -235,7 +245,7 @@ export async function renderContractsPage(container, { session, initialFilters =
             }
         });
         container.querySelectorAll('.open-ctr-btn').forEach(btn => {
-            btn.addEventListener('click', () => openContractDetailDrawer(btn.dataset.id, { canEdit, canArchive, onChanged: load, onNavigateToCompare }));
+            btn.addEventListener('click', () => openContractDetailDrawer(btn.dataset.id, { canEdit, canArchive, onChanged: load, onNavigateToCompare, onOpenCounterparty }));
         });
     };
 
@@ -327,8 +337,11 @@ export async function openContractFormModal(existingContract, onSaved) {
                     <input type="number" min="0" max="365" name="noticePeriodDays" class="input" value="${esc(c.noticePeriodDays ?? 30)}">
                 </div>
                 <div class="form-field full">
-                    <label class="form-label">Summary / key terms</label>
-                    <textarea name="summary" class="textarea" rows="3" maxlength="4000">${esc(c.summary || '')}</textarea>
+                    <div style="display:flex;justify-content:space-between;align-items:center;">
+                        <label class="form-label">Summary / key terms</label>
+                        <button type="button" class="btn btn-secondary btn-sm" id="ctr-insert-clause-btn">+ Insert approved clause</button>
+                    </div>
+                    <textarea name="summary" id="ctr-summary-input" class="textarea" rows="3" maxlength="4000">${esc(c.summary || '')}</textarea>
                 </div>
                 ${!c.id ? `
                     <div class="form-field full">
@@ -344,6 +357,19 @@ export async function openContractFormModal(existingContract, onSaved) {
         `,
         onMount() {
             document.getElementById('ctr-form-cancel')?.addEventListener('click', closeOverlay);
+            document.getElementById('ctr-insert-clause-btn')?.addEventListener('click', () => {
+                const ta = document.getElementById('ctr-summary-input');
+                const saved = ta ? ta.value : '';
+                openClausePickerModal({
+                    contractId: c.id || null,
+                    onInsert: (clause) => {
+                        openContractFormModal({
+                            ...c,
+                            summary: (saved ? saved + '\n\n' : '') + `[${clause.category}] ${clause.title}:\n${clause.standardText}`
+                        }, onSaved);
+                    }
+                });
+            });
             document.getElementById('contract-upsert-form')?.addEventListener('submit', async (e) => {
                 e.preventDefault();
                 const btn = document.getElementById('ctr-form-save');
@@ -395,19 +421,20 @@ export async function openContractFormModal(existingContract, onSaved) {
     });
 }
 
-export async function openContractDetailDrawer(contractId, { canEdit = true, canArchive = true, onChanged, onNavigateToCompare } = {}) {
+export async function openContractDetailDrawer(contractId, { canEdit = true, canArchive = true, onChanged, onNavigateToCompare, onOpenCounterparty } = {}) {
     openDrawer({
         title: 'Loading contract...',
         bodyHtml: `<div class="boot-loader" style="min-height:240px;"><div class="spinner"></div></div>`
     });
 
     try {
-        const [ctrRes, appRes, obRes, sigRes, usersRes] = await Promise.all([
+        const [ctrRes, appRes, obRes, sigRes, usersRes, alertRes] = await Promise.all([
             api.get(`/api/v1/contracts/${contractId}`),
             api.get(`/api/v1/approvals/contracts/${contractId}`),
             api.get(`/api/v1/obligations?contractId=${contractId}&size=50`),
             api.get(`/api/v1/signatures/contracts/${contractId}`),
-            api.getCached('/api/v1/workspace/users/directory', 60000)
+            api.getCached('/api/v1/workspace/users/directory', 60000),
+            api.get(`/api/v1/renewals/alerts?contractId=${contractId}`).catch(() => ({ data: [] }))
         ]);
 
         const c = ctrRes.data;
@@ -416,6 +443,7 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
         const obligations = obRes.data?.obligations?.items || [];
         const signatures = sigRes.data || [];
         const users = usersRes.data || [];
+        const alerts = alertRes.data || [];
         let activeTab = 'overview';
 
         const openDocPreview = async (versionId = null, fileName = 'Document') => {
@@ -472,6 +500,7 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
                     <div style="display:flex;gap:6px;flex-wrap:wrap;">
                         ${c.currentVersionId ? `<button type="button" class="btn btn-secondary btn-sm" id="drw-preview-btn">Preview v${c.currentVersionNumber}</button>` : ''}
                         ${c.currentVersionId ? `<button type="button" class="btn btn-secondary btn-sm" id="drw-download-btn">Download</button>` : ''}
+                        ${canArchive ? `<button type="button" class="btn btn-secondary btn-sm" id="drw-save-tpl-btn">Save as template</button>` : ''}
                         ${canEdit ? `<button type="button" class="btn btn-secondary btn-sm" id="drw-edit-btn">Edit</button>` : ''}
                         ${canArchive && c.status !== 'ARCHIVED' ? `<button type="button" class="btn btn-ghost btn-sm text-red" id="drw-archive-btn">Archive</button>` : ''}
                         ${canArchive && c.status === 'ARCHIVED' ? `<button type="button" class="btn btn-secondary btn-sm" id="drw-restore-btn">Restore</button>` : ''}
@@ -484,6 +513,7 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
                     <button type="button" class="tab-btn ${activeTab === 'approvals' ? 'active' : ''}" data-tab="approvals">Approvals (${appData.approvals.length})</button>
                     <button type="button" class="tab-btn ${activeTab === 'signatures' ? 'active' : ''}" data-tab="signatures">Signatures (${signatures.length})</button>
                     <button type="button" class="tab-btn ${activeTab === 'obligations' ? 'active' : ''}" data-tab="obligations">Obligations (${obligations.length})</button>
+                    <button type="button" class="tab-btn ${activeTab === 'alerts' ? 'active' : ''}" data-tab="alerts">Alerts (${alerts.length})</button>
                 </div>
 
                 <div id="drw-tab-panel"></div>
@@ -506,8 +536,19 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
             document.getElementById('drw-edit-btn')?.addEventListener('click', () => {
                 openContractFormModal(c, () => {
                     if (onChanged) onChanged();
-                    openContractDetailDrawer(c.id, { canEdit, canArchive, onChanged, onNavigateToCompare });
+                    openContractDetailDrawer(c.id, { canEdit, canArchive, onChanged, onNavigateToCompare, onOpenCounterparty });
                 });
+            });
+
+            document.getElementById('drw-save-tpl-btn')?.addEventListener('click', async () => {
+                const name = window.prompt('Template name:', `${c.title} Template`);
+                if (!name || !name.trim()) return;
+                try {
+                    await api.post(`/api/v1/templates/from-contract/${c.id}`, { name: name.trim() });
+                    showToast('Contract saved to Template Library', 'success');
+                } catch (err) {
+                    showToast(err.message, 'error');
+                }
             });
 
             document.getElementById('drw-archive-btn')?.addEventListener('click', async () => {
@@ -534,7 +575,14 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
             if (activeTab === 'overview') {
                 panel.innerHTML = `
                     <div class="form-grid" style="margin-bottom:18px;">
-                        <div><div class="muted" style="font-size:12px;">Counterparty</div><div class="fw-500">${esc(c.counterpartyName)}</div></div>
+                        <div>
+                            <div class="muted" style="font-size:12px;">Counterparty</div>
+                            <div class="fw-500">
+                                ${c.counterpartyId && onOpenCounterparty
+                                    ? `<button type="button" class="btn btn-ghost btn-sm" id="drw-cp-link" style="padding:0;font-weight:600;color:var(--accent-blue);">${esc(c.counterpartyName)} &rarr;</button>`
+                                    : esc(c.counterpartyName)}
+                            </div>
+                        </div>
                         <div><div class="muted" style="font-size:12px;">Owner</div><div class="fw-500">${esc(c.ownerName)}</div></div>
                         <div><div class="muted" style="font-size:12px;">Effective Date</div><div class="tabular">${fmtDate(c.effectiveDate)}</div></div>
                         <div><div class="muted" style="font-size:12px;">Expiry Date</div><div class="tabular">${fmtDate(c.expiryDate)}</div></div>
@@ -553,6 +601,10 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
                     </div>
                     <div id="drw-ai-result" style="margin-top:10px;"></div>
                 `;
+                document.getElementById('drw-cp-link')?.addEventListener('click', () => {
+                    closeOverlay();
+                    if (onOpenCounterparty) onOpenCounterparty(c.counterpartyId);
+                });
                 document.getElementById('drw-ai-analyze-btn')?.addEventListener('click', async () => {
                     const out = document.getElementById('drw-ai-result');
                     out.innerHTML = `<div class="spinner"></div>`;
@@ -849,6 +901,42 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
                         }
                     });
                 });
+            } else if (activeTab === 'alerts') {
+                panel.innerHTML = `
+                    <div class="muted" style="font-size:12.5px;margin-bottom:12px;">
+                        Automated 90 / 60 / 30 / 7-day renewal &amp; expiry reminder log. Escalations notify workspace admins when deadlines are ignored or enter the 7-day cutoff.
+                    </div>
+                    ${alerts.length ? alerts.map(a => `
+                        <div style="padding:10px 0;border-bottom:1px solid var(--border-subtle);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                            <div>
+                                <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                                    <span class="pill ${a.reminderWindowDays <= 7 ? 'pill-red' : 'pill-amber'} tabular">${a.reminderWindowDays}d window</span>
+                                    ${a.escalationLevel > 0 ? `<span class="pill pill-red" style="font-size:10.5px;">ESCALATED</span>` : ''}
+                                    ${statusPill(a.status)}
+                                </div>
+                                <div class="muted" style="font-size:12px;margin-top:4px;">Sent to ${esc(a.recipientEmail)} &middot; Target ${fmtDate(a.targetDate)} &middot; ${fmtDateTime(a.sentAt)}</div>
+                                ${a.ackNote ? `<div style="font-size:12px;margin-top:2px;">Note: ${esc(a.ackNote)}${a.snoozedUntil ? ` (until ${fmtDate(a.snoozedUntil)})` : ''}</div>` : ''}
+                            </div>
+                            ${api.session?.user?.role !== 'VIEWER' && a.status !== 'ACKNOWLEDGED' ? `
+                                <div style="display:flex;gap:6px;">
+                                    <button type="button" class="btn btn-secondary btn-sm drw-ack-alert" data-aid="${esc(a.id)}">Acknowledge</button>
+                                    <button type="button" class="btn btn-ghost btn-sm drw-snooze-alert" data-aid="${esc(a.id)}">Snooze 7d</button>
+                                </div>
+                            ` : ''}
+                        </div>
+                    `).join('') : '<div class="muted">No renewal alerts recorded for this agreement yet.</div>'}
+                `;
+
+                panel.querySelectorAll('.drw-ack-alert').forEach(btn => btn.addEventListener('click', async () => {
+                    await api.post(`/api/v1/renewals/alerts/${btn.dataset.aid}/acknowledge`, { note: 'Acknowledged on contract record' });
+                    showToast('Alert acknowledged', 'success');
+                    openContractDetailDrawer(c.id, { canEdit, canArchive, onChanged, onNavigateToCompare, onOpenCounterparty });
+                }));
+                panel.querySelectorAll('.drw-snooze-alert').forEach(btn => btn.addEventListener('click', async () => {
+                    await api.post(`/api/v1/renewals/alerts/${btn.dataset.aid}/snooze`, { snoozeDays: 7, note: 'Snoozed 7 days on contract record' });
+                    showToast('Alert snoozed for 7 days', 'success');
+                    openContractDetailDrawer(c.id, { canEdit, canArchive, onChanged, onNavigateToCompare, onOpenCounterparty });
+                }));
             }
         };
 
@@ -856,4 +944,180 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
     } catch (err) {
         document.getElementById('overlay-body').innerHTML = `<div class="text-red">${esc(err.message)}</div>`;
     }
+}
+
+export function openBulkImportModal(onDone) {
+    const TARGET_FIELDS = [
+        ['_ignore', '— Skip column —'],
+        ['title', 'Title *'],
+        ['contractNumber', 'Contract Number'],
+        ['counterpartyName', 'Counterparty Name'],
+        ['contractType', 'Contract Type'],
+        ['status', 'Status'],
+        ['contractValue', 'Contract Value'],
+        ['currency', 'Currency'],
+        ['effectiveDate', 'Effective Date'],
+        ['expiryDate', 'Expiry Date'],
+        ['renewalType', 'Renewal Type'],
+        ['noticePeriodDays', 'Notice Period Days'],
+        ['department', 'Department'],
+        ['tags', 'Tags'],
+        ['summary', 'Summary']
+    ];
+
+    let selectedFile = null;
+    let currentMapping = {};
+
+    const renderStep1 = () => {
+        openModal({
+            title: 'Bulk Import Contracts (CSV / Excel)',
+            maxWidth: '720px',
+            bodyHtml: `
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px;padding:12px;background:var(--bg-subtle);border-radius:8px;">
+                    <div>
+                        <div class="fw-600" style="font-size:13.5px;">Download a starter template</div>
+                        <div class="muted" style="font-size:12px;">Includes valid columns and sample contracts (max 500 rows per batch).</div>
+                    </div>
+                    <div style="display:flex;gap:8px;">
+                        <button type="button" class="btn btn-secondary btn-sm" id="imp-dl-csv">Sample CSV</button>
+                        <button type="button" class="btn btn-secondary btn-sm" id="imp-dl-xlsx">Sample Excel (.xlsx)</button>
+                    </div>
+                </div>
+
+                <div class="form-field full">
+                    <label class="form-label">Select CSV or Excel (.xlsx) file *</label>
+                    <input type="file" id="imp-file-input" class="input" accept=".csv,.xlsx,.xls">
+                </div>
+                <div id="imp-preview-area" style="margin-top:16px;"></div>
+            `,
+            footerHtml: `
+                <button type="button" class="btn btn-secondary" id="imp-close-btn">Close</button>
+                <button type="button" class="btn btn-secondary" id="imp-preview-btn" disabled>Validate &amp; preview</button>
+                <button type="button" class="btn btn-primary" id="imp-exec-btn" disabled style="display:none;">Import valid rows</button>
+            `,
+            onMount() {
+                document.getElementById('imp-close-btn')?.addEventListener('click', closeOverlay);
+                document.getElementById('imp-dl-csv')?.addEventListener('click', () => api.download('/api/v1/contracts/import/template.csv', 'signatory-import-template.csv'));
+                document.getElementById('imp-dl-xlsx')?.addEventListener('click', () => api.download('/api/v1/contracts/import/template.xlsx', 'signatory-import-template.xlsx'));
+
+                const fileInp = document.getElementById('imp-file-input');
+                const previewBtn = document.getElementById('imp-preview-btn');
+                const execBtn = document.getElementById('imp-exec-btn');
+                const area = document.getElementById('imp-preview-area');
+
+                const runPreview = async () => {
+                    if (!selectedFile) return;
+                    previewBtn.disabled = true;
+                    previewBtn.textContent = 'Validating...';
+                    const mp = new FormData();
+                    mp.append('file', selectedFile);
+                    if (Object.keys(currentMapping).length > 0) {
+                        mp.append('columnMapping', JSON.stringify(currentMapping));
+                    }
+                    try {
+                        const res = await api.upload('/api/v1/contracts/import/preview', mp);
+                        const p = res.data;
+                        currentMapping = { ...p.suggestedMapping };
+                        renderPreview(p);
+                    } catch (err) {
+                        area.innerHTML = `<div class="info-banner" style="background:var(--accent-red-soft);color:#991b1b;">${esc(err.message)}</div>`;
+                    } finally {
+                        previewBtn.disabled = false;
+                        previewBtn.textContent = 'Re-validate mapping';
+                    }
+                };
+
+                const renderPreview = (p) => {
+                    execBtn.style.display = p.validCount > 0 ? 'inline-flex' : 'none';
+                    execBtn.disabled = p.validCount === 0;
+                    execBtn.textContent = `Import ${p.validCount} valid row(s)`;
+
+                    area.innerHTML = `
+                        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+                            <span class="pill pill-gray tabular">Total: ${p.totalRows}</span>
+                            <span class="pill pill-green tabular">Valid: ${p.validCount}</span>
+                            <span class="pill pill-amber tabular">Duplicates: ${p.duplicateCount}</span>
+                            <span class="pill pill-red tabular">Errors: ${p.errorCount}</span>
+                        </div>
+                        <div style="border:1px solid var(--border-default);border-radius:8px;padding:10px;margin-bottom:12px;">
+                            <div class="fw-600" style="font-size:12.5px;margin-bottom:8px;">Column mapping</div>
+                            <div class="form-grid">
+                                ${p.detectedHeaders.map(h => `
+                                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;">
+                                        <span class="fw-500" style="overflow:hidden;text-overflow:ellipsis;">${esc(h)}</span>
+                                        <select class="select imp-map-select" data-hdr="${esc(h)}" style="width:170px;padding:4px 8px;font-size:12px;">
+                                            ${TARGET_FIELDS.map(([val, lbl]) => `<option value="${val}" ${currentMapping[h] === val ? 'selected' : ''}>${esc(lbl)}</option>`).join('')}
+                                        </select>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        </div>
+                        <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin-bottom:10px;cursor:pointer;">
+                            <input type="checkbox" id="imp-skip-dup" checked> Skip duplicate contract numbers automatically (partial-success import)
+                        </label>
+                        <div class="table-wrap" style="max-height:220px;overflow-y:auto;border:1px solid var(--border-subtle);border-radius:8px;">
+                            <table class="table">
+                                <thead><tr><th>Row</th><th>Title</th><th>Value</th><th>Status</th><th>Details</th></tr></thead>
+                                <tbody>
+                                    ${p.rows.slice(0, 50).map(r => `
+                                        <tr>
+                                            <td class="tabular">${r.rowNumber}</td>
+                                            <td class="fw-500">${esc(r.mappedValues?.title || '—')}</td>
+                                            <td class="tabular">${esc(r.mappedValues?.contractValue || '0')} ${esc(r.mappedValues?.currency || '')}</td>
+                                            <td>${statusPill(r.status === 'VALID' ? 'ACTIVE' : r.status === 'DUPLICATE' ? 'PENDING_APPROVAL' : 'EXPIRED')}</td>
+                                            <td style="font-size:12px;" class="${r.errors.length ? 'text-red' : 'muted'}">${r.errors.length ? esc(r.errors.join('; ')) : 'Ready to import'}</td>
+                                        </tr>
+                                    `).join('')}
+                                </tbody>
+                            </table>
+                        </div>
+                    `;
+
+                    area.querySelectorAll('.imp-map-select').forEach(sel => {
+                        sel.addEventListener('change', () => {
+                            currentMapping[sel.dataset.hdr] = sel.value;
+                            runPreview();
+                        });
+                    });
+                };
+
+                fileInp?.addEventListener('change', () => {
+                    selectedFile = fileInp.files?.[0] || null;
+                    currentMapping = {};
+                    previewBtn.disabled = !selectedFile;
+                    if (selectedFile) runPreview();
+                });
+
+                previewBtn?.addEventListener('click', runPreview);
+
+                execBtn?.addEventListener('click', async () => {
+                    if (!selectedFile) return;
+                    execBtn.disabled = true;
+                    execBtn.textContent = 'Importing...';
+                    const skipDup = document.getElementById('imp-skip-dup')?.checked !== false;
+                    const mp = new FormData();
+                    mp.append('file', selectedFile);
+                    mp.append('columnMapping', JSON.stringify(currentMapping));
+                    try {
+                        const res = await api.upload(`/api/v1/contracts/import/execute?skipDuplicates=${skipDup}`, mp);
+                        const summary = res.data;
+                        showToast(`Imported ${summary.importedCount} contract(s)`, 'success');
+                        area.innerHTML = `
+                            <div class="info-banner" style="background:var(--accent-green-soft);border-color:#bbf7d0;color:#166534;">
+                                <strong>Import Summary:</strong> ${summary.importedCount} imported, ${summary.skippedDuplicatesCount} duplicate(s) skipped, ${summary.failedCount} failed out of ${summary.totalRows} row(s).
+                            </div>
+                        `;
+                        execBtn.style.display = 'none';
+                        if (onDone) onDone();
+                    } catch (err) {
+                        showToast(err.message, 'error');
+                        execBtn.disabled = false;
+                        execBtn.textContent = 'Retry import';
+                    }
+                });
+            }
+        });
+    };
+
+    renderStep1();
 }

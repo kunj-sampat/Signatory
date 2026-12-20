@@ -28,6 +28,27 @@ public class RenewalReminderLog {
     @Column(name = "recipient_email", nullable = false)
     private String recipientEmail;
 
+    @Column(name = "escalation_level", nullable = false)
+    private short escalationLevel = 0;
+
+    @Column(nullable = false, length = 30)
+    private String channel = "BOTH";
+
+    @Column(nullable = false, length = 30)
+    private String status = "SENT";
+
+    @Column(name = "acknowledged_by")
+    private UUID acknowledgedBy;
+
+    @Column(name = "acknowledged_at")
+    private Instant acknowledgedAt;
+
+    @Column(name = "snoozed_until")
+    private LocalDate snoozedUntil;
+
+    @Column(name = "ack_note", length = 500)
+    private String ackNote;
+
     @Column(name = "sent_at", nullable = false, updatable = false)
     private Instant sentAt = Instant.now();
 
@@ -42,5 +63,19 @@ public class RenewalReminderLog {
     public void setTargetDate(LocalDate targetDate) { this.targetDate = targetDate; }
     public String getRecipientEmail() { return recipientEmail; }
     public void setRecipientEmail(String recipientEmail) { this.recipientEmail = recipientEmail; }
+    public short getEscalationLevel() { return escalationLevel; }
+    public void setEscalationLevel(short escalationLevel) { this.escalationLevel = escalationLevel; }
+    public String getChannel() { return channel; }
+    public void setChannel(String channel) { this.channel = channel; }
+    public String getStatus() { return status; }
+    public void setStatus(String status) { this.status = status; }
+    public UUID getAcknowledgedBy() { return acknowledgedBy; }
+    public void setAcknowledgedBy(UUID acknowledgedBy) { this.acknowledgedBy = acknowledgedBy; }
+    public Instant getAcknowledgedAt() { return acknowledgedAt; }
+    public void setAcknowledgedAt(Instant acknowledgedAt) { this.acknowledgedAt = acknowledgedAt; }
+    public LocalDate getSnoozedUntil() { return snoozedUntil; }
+    public void setSnoozedUntil(LocalDate snoozedUntil) { this.snoozedUntil = snoozedUntil; }
+    public String getAckNote() { return ackNote; }
+    public void setAckNote(String ackNote) { this.ackNote = ackNote; }
     public Instant getSentAt() { return sentAt; }
 }

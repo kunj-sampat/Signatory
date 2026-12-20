@@ -4,6 +4,7 @@ import jakarta.persistence.*;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -30,6 +31,15 @@ public class ContractTemplate {
 
     @Column(name = "default_notice_days", nullable = false)
     private int defaultNoticeDays = 30;
+
+    @Column(name = "default_value", nullable = false, precision = 15, scale = 2)
+    private BigDecimal defaultValue = BigDecimal.ZERO;
+
+    @Column(name = "default_currency", nullable = false, length = 3)
+    private String defaultCurrency = "USD";
+
+    @Column(name = "source_contract_id")
+    private UUID sourceContractId;
 
     @Column(name = "body_template", nullable = false)
     private String bodyTemplate;
@@ -68,6 +78,12 @@ public class ContractTemplate {
     public void setDescription(String description) { this.description = description; }
     public int getDefaultNoticeDays() { return defaultNoticeDays; }
     public void setDefaultNoticeDays(int defaultNoticeDays) { this.defaultNoticeDays = defaultNoticeDays; }
+    public BigDecimal getDefaultValue() { return defaultValue; }
+    public void setDefaultValue(BigDecimal defaultValue) { this.defaultValue = defaultValue; }
+    public String getDefaultCurrency() { return defaultCurrency; }
+    public void setDefaultCurrency(String defaultCurrency) { this.defaultCurrency = defaultCurrency; }
+    public UUID getSourceContractId() { return sourceContractId; }
+    public void setSourceContractId(UUID sourceContractId) { this.sourceContractId = sourceContractId; }
     public String getBodyTemplate() { return bodyTemplate; }
     public void setBodyTemplate(String bodyTemplate) { this.bodyTemplate = bodyTemplate; }
     public List<String> getVariables() { return variables; }

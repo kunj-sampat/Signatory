@@ -34,7 +34,7 @@ public class ClauseController {
     public ApiResponse<TemplateClauseService.ClauseDto> create(
             @Valid @RequestBody TemplateClauseService.ClauseUpsertRequest request
     ) {
-        return ApiResponse.ok("Clause added.", service.createClause(request));
+        return ApiResponse.ok("Approved clause added.", service.createClause(request));
     }
 
     @PutMapping("/{id}")
@@ -45,9 +45,23 @@ public class ClauseController {
         return ApiResponse.ok("Clause updated.", service.updateClause(id, request));
     }
 
+    @PostMapping("/{id}/record-use")
+    public ApiResponse<TemplateClauseService.ClauseDto> recordUse(
+            @PathVariable UUID id,
+            @RequestBody(required = false) RecordUseRequest request
+    ) {
+        return ApiResponse.ok(service.recordClauseUse(
+                id,
+                request != null ? request.contractId() : null,
+                request != null ? request.templateId() : null
+        ));
+    }
+
     @DeleteMapping("/{id}")
     public ApiResponse<Void> delete(@PathVariable UUID id) {
         service.deleteClause(id);
         return ApiResponse.message("Clause deleted.");
     }
+
+    public record RecordUseRequest(UUID contractId, UUID templateId) {}
 }

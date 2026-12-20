@@ -106,8 +106,12 @@ const server = http.createServer((req, res) => {
         });
 
         proxyReq.on('error', () => {
-            res.writeHead(502, applySecurityHeaders({ 'Content-Type': 'application/json' }));
-            res.end(JSON.stringify({ success: false, message: 'Backend API is currently unavailable.' }));
+            if (!res.headersSent) {
+                res.writeHead(502, applySecurityHeaders({ 'Content-Type': 'application/json' }));
+            }
+            if (!res.writableEnded) {
+                res.end(JSON.stringify({ success: false, message: 'Backend API is currently unavailable.' }));
+            }
         });
         req.pipe(proxyReq, { end: true });
         return;

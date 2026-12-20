@@ -11,6 +11,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDate;
+import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -51,6 +52,28 @@ public class RenewalController {
         SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER");
         renewalService.processDailyLifecycleAndReminders();
         return ApiResponse.message("Renewal and obligation lifecycle checks completed.");
+    }
+
+    @GetMapping("/alerts")
+    public ApiResponse<List<RenewalService.RenewalAlertDto>> listAlerts(@RequestParam(required = false) UUID contractId) {
+        return ApiResponse.ok(renewalService.listAlerts(contractId));
+    }
+
+    @PostMapping("/alerts/{alertId}/acknowledge")
+    public ApiResponse<RenewalService.RenewalAlertDto> acknowledgeAlert(
+            @PathVariable UUID alertId,
+            @RequestBody(required = false) RenewalService.AcknowledgeAlertRequest request
+    ) {
+        return ApiResponse.ok("Alert acknowledged.",
+                renewalService.acknowledgeAlert(alertId, request != null ? request.note() : null));
+    }
+
+    @PostMapping("/alerts/{alertId}/snooze")
+    public ApiResponse<RenewalService.RenewalAlertDto> snoozeAlert(
+            @PathVariable UUID alertId,
+            @Valid @RequestBody RenewalService.SnoozeAlertRequest request
+    ) {
+        return ApiResponse.ok("Alert snoozed.", renewalService.snoozeAlert(alertId, request.snoozeDays(), request.note()));
     }
 
     @GetMapping("/export.xlsx")

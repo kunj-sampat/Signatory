@@ -33,6 +33,15 @@ public class ClauseLibraryItem {
     @Column(length = 600)
     private String guidance;
 
+    @Column(name = "usage_count", nullable = false)
+    private int usageCount = 0;
+
+    @Column(name = "approved_by")
+    private UUID approvedBy;
+
+    @Column(name = "approved_at")
+    private Instant approvedAt;
+
     @Version
     @Column(nullable = false)
     private Long version;
@@ -64,6 +73,12 @@ public class ClauseLibraryItem {
     public void setFallbackText(String fallbackText) { this.fallbackText = fallbackText; }
     public String getGuidance() { return guidance; }
     public void setGuidance(String guidance) { this.guidance = guidance; }
+    public int getUsageCount() { return usageCount; }
+    public void setUsageCount(int usageCount) { this.usageCount = usageCount; }
+    public UUID getApprovedBy() { return approvedBy; }
+    public void setApprovedBy(UUID approvedBy) { this.approvedBy = approvedBy; }
+    public Instant getApprovedAt() { return approvedAt; }
+    public void setApprovedAt(Instant approvedAt) { this.approvedAt = approvedAt; }
     public Long getVersion() { return version; }
     public void setVersion(Long version) { this.version = version; }
     public UUID getCreatedBy() { return createdBy; }

@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { esc, fmtCompactMoney, fmtDate, fmtMoney, statusPill, debounce } from '../utils.js';
+import { esc, fmtCompactMoney, fmtDate, fmtDateTime, fmtMoney, statusPill, debounce } from '../utils.js';
 import { renderKpiStrip } from '../components/kpiStrip.js';
 import { openModal, closeOverlay } from '../components/modal.js';
 import { showToast } from '../components/toast.js';
@@ -14,11 +14,14 @@ export async function renderRenewalsPage(container, { session, onOpenContract })
     const load = async () => {
         const params = new URLSearchParams({ window: state.window, page: String(state.page), size: String(state.size) });
         if (state.query) params.set('query', state.query);
-        const res = await api.get(`/api/v1/renewals?${params.toString()}`);
-        render(res.data);
+        const [renRes, alertRes] = await Promise.all([
+            api.get(`/api/v1/renewals?${params.toString()}`),
+            api.get('/api/v1/renewals/alerts').catch(() => ({ data: [] }))
+        ]);
+        render(renRes.data, alertRes.data || []);
     };
 
-    const render = (bundle) => {
+    const render = (bundle, alerts) => {
         const s = bundle.stats;
         const page = bundle.renewals;
 
@@ -119,6 +122,50 @@ export async function renderRenewalsPage(container, { session, onOpenContract })
                     </div>
                 </div>
             </section>
+
+            <section class="card" style="margin-top:18px;">
+                <div class="section-head" style="margin-bottom:12px;">
+                    <div>
+                        <h2 style="margin:0;font-size:15px;">Renewal &amp; Expiry Alert History (90 / 60 / 30 / 7d)</h2>
+                        <p class="muted" style="margin:2px 0 0;font-size:12.5px;">Idempotent automated reminders with Admin escalation at 7 days or unacknowledged notices.</p>
+                    </div>
+                    <span class="pill pill-gray tabular">${alerts.length} alerts</span>
+                </div>
+                <div class="table-wrap">
+                    <table class="table">
+                        <thead>
+                            <tr><th>Contract</th><th>Window</th><th>Recipient</th><th>Target Date</th><th>Status</th><th>Sent</th><th></th></tr>
+                        </thead>
+                        <tbody>
+                            ${alerts.length ? alerts.map(a => `
+                                <tr>
+                                    <td>
+                                        <div class="fw-500">${esc(a.contractTitle)}</div>
+                                        <div class="muted" style="font-size:12px;">${esc(a.contractNumber)}${a.ackNote ? ` &middot; "${esc(a.ackNote)}"` : ''}</div>
+                                    </td>
+                                    <td>
+                                        <span class="pill ${a.reminderWindowDays <= 7 ? 'pill-red' : 'pill-amber'} tabular">${a.reminderWindowDays}d</span>
+                                        ${a.escalationLevel > 0 ? `<span class="pill pill-red" style="margin-left:4px;font-size:10.5px;">ESCALATED</span>` : ''}
+                                    </td>
+                                    <td class="text-secondary">${esc(a.recipientEmail)}</td>
+                                    <td class="tabular">${fmtDate(a.targetDate)}</td>
+                                    <td>
+                                        ${statusPill(a.status)}
+                                        ${a.snoozedUntil ? `<div class="muted" style="font-size:11px;">Until ${fmtDate(a.snoozedUntil)}</div>` : ''}
+                                    </td>
+                                    <td class="tabular muted" style="font-size:12px;">${fmtDateTime(a.sentAt)}</td>
+                                    <td style="text-align:right;white-space:nowrap;">
+                                        ${user.role !== 'VIEWER' && a.status !== 'ACKNOWLEDGED' ? `
+                                            <button type="button" class="btn btn-secondary btn-sm ren-ack-btn" data-aid="${esc(a.id)}">Acknowledge</button>
+                                            <button type="button" class="btn btn-ghost btn-sm ren-snooze-btn" data-aid="${esc(a.id)}">Snooze 7d</button>
+                                        ` : ''}
+                                    </td>
+                                </tr>
+                            `).join('') : `<tr><td colspan="7"><div class="empty-state"><p>No automated renewal alerts have fired yet. Use "Run reminder check" to evaluate active expiries.</p></div></td></tr>`}
+                        </tbody>
+                    </table>
+                </div>
+            </section>
         `;
 
         kpis.bind(document.getElementById('ren-kpi-mount'));
@@ -147,6 +194,16 @@ export async function renderRenewalsPage(container, { session, onOpenContract })
         });
         container.querySelectorAll('.ren-open-btn').forEach(b => b.addEventListener('click', () => onOpenContract(b.dataset.cid)));
         container.querySelectorAll('.ren-renew-btn').forEach(b => b.addEventListener('click', () => openRenewModal(b.dataset)));
+        container.querySelectorAll('.ren-ack-btn').forEach(b => b.addEventListener('click', async () => {
+            await api.post(`/api/v1/renewals/alerts/${b.dataset.aid}/acknowledge`, { note: 'Acknowledged in Renewals centre' });
+            showToast('Alert acknowledged', 'success');
+            load();
+        }));
+        container.querySelectorAll('.ren-snooze-btn').forEach(b => b.addEventListener('click', async () => {
+            await api.post(`/api/v1/renewals/alerts/${b.dataset.aid}/snooze`, { snoozeDays: 7, note: 'Snoozed 7 days during renewal review' });
+            showToast('Alert snoozed for 7 days', 'success');
+            load();
+        }));
     };
 
     const openRenewModal = (ds) => {

@@ -41,6 +41,11 @@ public class CounterpartyController {
         return ApiResponse.ok(counterpartyService.get(id));
     }
 
+    @GetMapping("/{id}/workspace")
+    public ApiResponse<CounterpartyService.CounterpartyWorkspaceDto> workspace(@PathVariable UUID id) {
+        return ApiResponse.ok(counterpartyService.getWorkspace(id));
+    }
+
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<CounterpartyService.CounterpartyDetailDto> create(

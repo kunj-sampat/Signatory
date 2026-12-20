@@ -21,15 +21,18 @@ public class ContractController {
     private final ContractService contractService;
     private final ContractComparisonService comparisonService;
     private final ContractCommentService commentService;
+    private final BulkImportService bulkImportService;
 
     public ContractController(
             ContractService contractService,
             ContractComparisonService comparisonService,
-            ContractCommentService commentService
+            ContractCommentService commentService,
+            BulkImportService bulkImportService
     ) {
         this.contractService = contractService;
         this.comparisonService = comparisonService;
         this.commentService = commentService;
+        this.bulkImportService = bulkImportService;
     }
 
     @GetMapping
@@ -129,6 +132,44 @@ public class ContractController {
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<ContractService.BulkImportResult> importCsv(@RequestPart("file") MultipartFile file) {
         return ApiResponse.ok("Contracts imported.", contractService.importContractsCsv(file));
+    }
+
+    @GetMapping("/import/template.csv")
+    public ResponseEntity<byte[]> importTemplateCsv() {
+        byte[] raw = bulkImportService.sampleCsvTemplate().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, DownloadHeaderUtil.contentDisposition("attachment", "signatory-import-template.csv"))
+                .header("X-Content-Type-Options", "nosniff")
+                .contentType(MediaType.parseMediaType("text/csv; charset=UTF-8"))
+                .body(raw);
+    }
+
+    @GetMapping("/import/template.xlsx")
+    public ResponseEntity<byte[]> importTemplateXlsx() {
+        byte[] xlsx = bulkImportService.sampleExcelTemplate();
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, DownloadHeaderUtil.contentDisposition("attachment", "signatory-import-template.xlsx"))
+                .header("X-Content-Type-Options", "nosniff")
+                .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                .body(xlsx);
+    }
+
+    @PostMapping(value = "/import/preview", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<BulkImportService.BulkImportPreviewDto> previewImport(
+            @RequestPart("file") MultipartFile file,
+            @RequestParam(value = "columnMapping", required = false) String columnMapping
+    ) {
+        return ApiResponse.ok(bulkImportService.preview(file, columnMapping));
+    }
+
+    @PostMapping(value = "/import/execute", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @ResponseStatus(HttpStatus.CREATED)
+    public ApiResponse<BulkImportService.BulkImportExecuteDto> executeImport(
+            @RequestPart("file") MultipartFile file,
+            @RequestParam(value = "columnMapping", required = false) String columnMapping,
+            @RequestParam(value = "skipDuplicates", defaultValue = "true") boolean skipDuplicates
+    ) {
+        return ApiResponse.ok("Bulk import completed.", bulkImportService.execute(file, columnMapping, skipDuplicates));
     }
 
     @GetMapping("/{id}/comments")

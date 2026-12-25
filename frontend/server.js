@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
-const PORT = Number(process.env.FRONTEND_PORT || 3000);
+const PORT = Number(process.env.PORT || process.env.FRONTEND_PORT || 3000);
 const API_HOST = process.env.API_HOST || '127.0.0.1';
 const API_PORT = Number(process.env.API_PORT || 8080);
 const ROOT = __dirname;

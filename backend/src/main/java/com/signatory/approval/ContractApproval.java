@@ -52,6 +52,15 @@ public class ContractApproval {
     @Column(name = "delegated_reason", length = 500)
     private String delegatedReason;
 
+    @Column(name = "sla_hours", nullable = false)
+    private int slaHours = 72;
+
+    @Column(name = "escalated_at")
+    private Instant escalatedAt;
+
+    @Column(name = "escalated_to")
+    private UUID escalatedTo;
+
     @Version
     @Column(nullable = false)
     private Long version;
@@ -94,6 +103,12 @@ public class ContractApproval {
     public void setDelegatedFrom(UUID delegatedFrom) { this.delegatedFrom = delegatedFrom; }
     public String getDelegatedReason() { return delegatedReason; }
     public void setDelegatedReason(String delegatedReason) { this.delegatedReason = delegatedReason; }
+    public int getSlaHours() { return slaHours; }
+    public void setSlaHours(int slaHours) { this.slaHours = slaHours; }
+    public Instant getEscalatedAt() { return escalatedAt; }
+    public void setEscalatedAt(Instant escalatedAt) { this.escalatedAt = escalatedAt; }
+    public UUID getEscalatedTo() { return escalatedTo; }
+    public void setEscalatedTo(UUID escalatedTo) { this.escalatedTo = escalatedTo; }
     public Long getVersion() { return version; }
     public void setVersion(Long version) { this.version = version; }
     public Instant getCreatedAt() { return createdAt; }

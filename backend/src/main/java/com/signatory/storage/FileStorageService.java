@@ -26,11 +26,14 @@ import java.util.UUID;
 public class FileStorageService {
 
     private static final Set<String> ALLOWED_EXTENSIONS = Set.of("pdf", "docx", "txt", "md");
+    private static final Set<String> EVIDENCE_EXTENSIONS = Set.of("pdf", "docx", "txt", "md", "png", "jpg", "jpeg");
     private static final Set<String> ALLOWED_MIME_TYPES = Set.of(
             "application/pdf",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             "text/plain",
             "text/markdown",
+            "image/png",
+            "image/jpeg",
             "application/octet-stream"
     );
 
@@ -64,6 +67,23 @@ public class FileStorageService {
     }
 
     public StoredFileResult storeContractDocument(UUID companyId, UUID contractId, int versionNumber, MultipartFile file) {
+        String objectPrefix = companyId + "/" + contractId + "/v" + versionNumber + "_";
+        return storeValidatedFile(file, ALLOWED_EXTENSIONS, "Allowed formats: PDF, DOCX, TXT, MD.", objectPrefix, true);
+    }
+
+    /** Stores an obligation proof/evidence document with strict extension and magic-byte validation. */
+    public StoredFileResult storeEvidenceDocument(UUID companyId, UUID obligationId, MultipartFile file) {
+        String objectPrefix = companyId + "/obligations/" + obligationId + "/ev_";
+        return storeValidatedFile(file, EVIDENCE_EXTENSIONS, "Allowed formats: PDF, DOCX, PNG, JPG, TXT, MD.", objectPrefix, false);
+    }
+
+    private StoredFileResult storeValidatedFile(
+            MultipartFile file,
+            Set<String> allowedExts,
+            String formatHint,
+            String objectPrefix,
+            boolean parseText
+    ) {
         if (file == null || file.isEmpty()) {
             throw new BusinessException("Uploaded file cannot be empty.");
         }
@@ -73,8 +93,8 @@ public class FileStorageService {
 
         String originalName = sanitizeFilename(file.getOriginalFilename());
         String ext = extractExtension(originalName);
-        if (!ALLOWED_EXTENSIONS.contains(ext)) {
-            throw new BusinessException("Unsupported file type. Allowed formats: PDF, DOCX, TXT, MD.");
+        if (!allowedExts.contains(ext)) {
+            throw new BusinessException("Unsupported file type. " + formatHint);
         }
 
         String contentType = file.getContentType() != null ? file.getContentType().toLowerCase() : "application/octet-stream";
@@ -87,9 +107,9 @@ public class FileStorageService {
             validateMagicBytes(bytes, ext);
             virusScanService.scanOrThrow(originalName, bytes);
             String sha256 = computeSha256(bytes);
-            String extractedText = extractText(bytes, ext);
+            String extractedText = parseText ? extractText(bytes, ext) : "";
             String resolvedMime = resolveMimeType(ext, contentType);
-            String objectKey = companyId + "/" + contractId + "/v" + versionNumber + "_" + UUID.randomUUID() + "." + ext;
+            String objectKey = objectPrefix + UUID.randomUUID() + "." + ext;
 
             provider.putObject(objectKey, bytes, resolvedMime);
 
@@ -137,6 +157,12 @@ public class FileStorageService {
         }
         if ("docx".equals(ext) && (bytes.length < 2 || bytes[0] != 'P' || bytes[1] != 'K')) {
             throw new BusinessException("Invalid DOCX archive signature.");
+        }
+        if ("png".equals(ext) && (bytes.length < 4 || bytes[0] != (byte) 0x89 || bytes[1] != 'P' || bytes[2] != 'N' || bytes[3] != 'G')) {
+            throw new BusinessException("Invalid PNG image signature.");
+        }
+        if (("jpg".equals(ext) || "jpeg".equals(ext)) && (bytes.length < 2 || bytes[0] != (byte) 0xFF || bytes[1] != (byte) 0xD8)) {
+            throw new BusinessException("Invalid JPEG image signature.");
         }
     }
 
@@ -196,6 +222,8 @@ public class FileStorageService {
         return switch (ext) {
             case "pdf" -> "application/pdf";
             case "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+            case "png" -> "image/png";
+            case "jpg", "jpeg" -> "image/jpeg";
             case "txt" -> "text/plain";
             case "md" -> "text/markdown";
             default -> fallback;

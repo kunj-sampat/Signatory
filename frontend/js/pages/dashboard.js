@@ -6,7 +6,66 @@ import { showToast } from '../components/toast.js';
 
 export async function renderDashboardPage(container, { session, onNavigate, onOpenContract, onCalloutUpdate }) {
     const firstName = (session?.user?.fullName || 'there').split(/\s+/)[0];
+    const role = session?.user?.role || 'VIEWER';
     const currency = session?.company?.defaultCurrency || 'USD';
+
+    const roleHomeConfig = (kpisData) => {
+        switch (role) {
+            case 'ADMIN':
+                return {
+                    badge: 'Workspace Administrator',
+                    title: 'Governance, portfolio oversight & escalation control',
+                    desc: `${kpisData.pendingApprovalCount} approval(s) pending, ${kpisData.expiringSoonCount} upcoming renewal(s), and ${kpisData.overdueObligationsCount} overdue obligation(s).`,
+                    actions: [
+                        { label: 'Approval SLA queue', route: 'approvals', cls: 'btn-primary' },
+                        { label: 'Risk & analytics', route: 'analytics', cls: 'btn-secondary' },
+                        { label: 'Team & governance', route: 'settings', cls: 'btn-secondary' }
+                    ]
+                };
+            case 'LEGAL_MANAGER':
+                return {
+                    badge: 'Legal Manager',
+                    title: 'Standardize clauses, templates & pre-signature risk review',
+                    desc: 'Manage approved playbook clauses, launch contracts from templates, and verify completion certificates.',
+                    actions: [
+                        { label: 'Templates & clauses', route: 'templates', cls: 'btn-primary' },
+                        { label: 'Compare versions', route: 'compare', cls: 'btn-secondary' },
+                        { label: 'E-Signatures', route: 'signatures', cls: 'btn-secondary' }
+                    ]
+                };
+            case 'APPROVER':
+                return {
+                    badge: 'Approver Desk',
+                    title: `${kpisData.pendingApprovalCount} agreement(s) awaiting workspace sign-off`,
+                    desc: `Workspace approval SLA sits at ${kpisData.approvalOnTimePercent}% on time. Review assigned items before escalation.`,
+                    actions: [
+                        { label: 'Review my queue', route: 'approvals', cls: 'btn-primary' },
+                        { label: 'Renewal calendar', route: 'renewals', cls: 'btn-secondary' }
+                    ]
+                };
+            case 'EMPLOYEE':
+                return {
+                    badge: 'Commercial & Procurement',
+                    title: 'Draft agreements & track assigned deliverables',
+                    desc: `${kpisData.dueThisWeekTotal} scheduled item(s) due this week across your workspace agreements.`,
+                    actions: [
+                        { label: 'Contract register', route: 'contracts', cls: 'btn-primary' },
+                        { label: 'My obligations', route: 'obligations', cls: 'btn-secondary' },
+                        { label: 'Use template', route: 'templates', cls: 'btn-secondary' }
+                    ]
+                };
+            default:
+                return {
+                    badge: 'Read-only Auditor',
+                    title: 'Executive visibility across contracts, obligations & reports',
+                    desc: 'Inspect executed agreements, export compliance packs, and track obligation progress.',
+                    actions: [
+                        { label: 'Browse register', route: 'contracts', cls: 'btn-primary' },
+                        { label: 'View reports', route: 'analytics', cls: 'btn-secondary' }
+                    ]
+                };
+        }
+    };
 
     container.innerHTML = `
         <div class="page-header">
@@ -128,6 +187,7 @@ export async function renderDashboardPage(container, { session, onNavigate, onOp
         const completedBarPct = (ob.completedCount / obTotal) * 100;
         const outstandingBarPct = (ob.outstandingCount / obTotal) * 100;
         const maxDayCount = Math.max(1, ...(ob.dailyProgress || []).map(x => Number(x.count || 0)));
+        const roleHome = roleHomeConfig(k);
 
         container.innerHTML = `
             <div class="page-header">
@@ -137,6 +197,19 @@ export async function renderDashboardPage(container, { session, onNavigate, onOp
                 <div class="header-actions">
                     <button type="button" class="btn btn-secondary" id="dash-export-btn">Export CSV</button>
                     <button type="button" class="btn btn-secondary" id="dash-export-xlsx-btn">Export Excel</button>
+                </div>
+            </div>
+
+            <div class="card" style="margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;padding:14px 18px;">
+                <div>
+                    <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
+                        <span class="pill pill-gray" style="font-size:11px;">${esc(roleHome.badge)}</span>
+                        <span class="fw-600" style="font-size:13.5px;">${esc(roleHome.title)}</span>
+                    </div>
+                    <div class="muted" style="font-size:12.5px;">${esc(roleHome.desc)}</div>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    ${roleHome.actions.map(a => `<button type="button" class="btn ${a.cls} btn-sm dash-role-act" data-route="${esc(a.route)}">${esc(a.label)}</button>`).join('')}
                 </div>
             </div>
 
@@ -300,6 +373,9 @@ export async function renderDashboardPage(container, { session, onNavigate, onOp
         });
         container.querySelectorAll('.open-deadline-btn').forEach(btn => {
             btn.addEventListener('click', () => onOpenContract(btn.dataset.cid));
+        });
+        container.querySelectorAll('.dash-role-act').forEach(btn => {
+            btn.addEventListener('click', () => onNavigate(btn.dataset.route));
         });
     } catch (err) {
         container.innerHTML = `<div class="card"><div class="text-red">${esc(err.message)}</div></div>`;

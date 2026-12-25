@@ -65,6 +65,8 @@ export async function renderSignaturesPage(container, { session, onOpenContract 
                                     <td class="tabular muted">${s.signedAt ? fmtDateTime(s.signedAt) : 'Exp ' + fmtDateTime(s.expiresAt)}</td>
                                     <td style="text-align:right;white-space:nowrap;">
                                         <button type="button" class="btn btn-secondary btn-sm sig-open-btn" data-cid="${esc(s.contractId)}">Open</button>
+                                        ${s.status === 'PENDING' && canManage ? `<button type="button" class="btn btn-secondary btn-sm sig-remind-btn" data-id="${esc(s.id)}">Remind</button>` : ''}
+                                        ${s.status === 'SIGNED' ? `<button type="button" class="btn btn-primary btn-sm sig-cert-btn" data-id="${esc(s.id)}" data-num="${esc(s.contractNumber)}">Certificate PDF</button>` : ''}
                                         ${s.status === 'PENDING' && canManage ? `<button type="button" class="btn btn-ghost btn-sm text-red sig-cancel-btn" data-id="${esc(s.id)}">Cancel</button>` : ''}
                                     </td>
                                 </tr>
@@ -88,6 +90,26 @@ export async function renderSignaturesPage(container, { session, onOpenContract 
         document.getElementById('sig-prev')?.addEventListener('click', () => { state.page = Math.max(0, state.page - 1); load(); });
         document.getElementById('sig-next')?.addEventListener('click', () => { state.page += 1; load(); });
         container.querySelectorAll('.sig-open-btn').forEach(b => b.addEventListener('click', () => onOpenContract(b.dataset.cid)));
+        container.querySelectorAll('.sig-remind-btn').forEach(b => b.addEventListener('click', async () => {
+            try {
+                const res = await api.post(`/api/v1/signatures/${b.dataset.id}/remind`);
+                showToast('Signature reminder sent', 'success');
+                if (res.data?.signingLinkPreview) {
+                    navigator.clipboard?.writeText(res.data.signingLinkPreview).catch(() => {});
+                }
+                load();
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        }));
+        container.querySelectorAll('.sig-cert-btn').forEach(b => b.addEventListener('click', async () => {
+            try {
+                await api.download(`/api/v1/signatures/${b.dataset.id}/certificate.pdf`, `signatory-certificate-${b.dataset.num || 'signed'}.pdf`);
+                showToast('Completion certificate downloaded', 'success');
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        }));
         container.querySelectorAll('.sig-cancel-btn').forEach(b => b.addEventListener('click', async () => {
             try {
                 await api.post(`/api/v1/signatures/${b.dataset.id}/cancel`);

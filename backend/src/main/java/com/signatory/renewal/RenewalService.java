@@ -1,5 +1,6 @@
 package com.signatory.renewal;
 
+import com.signatory.approval.ApprovalService;
 import com.signatory.audit.AuditLogService;
 import com.signatory.common.BusinessException;
 import com.signatory.common.PageResponse;
@@ -55,6 +56,7 @@ public class RenewalService {
     private final AuditLogService auditLogService;
     private final WorkspaceCacheService cacheService;
     private final AutomationWebhookService webhookService;
+    private final ApprovalService approvalService;
 
     public RenewalService(
             ContractRepository contractRepository,
@@ -65,7 +67,8 @@ public class RenewalService {
             EmailService emailService,
             AuditLogService auditLogService,
             WorkspaceCacheService cacheService,
-            AutomationWebhookService webhookService
+            AutomationWebhookService webhookService,
+            ApprovalService approvalService
     ) {
         this.contractRepository = contractRepository;
         this.obligationRepository = obligationRepository;
@@ -76,6 +79,7 @@ public class RenewalService {
         this.auditLogService = auditLogService;
         this.cacheService = cacheService;
         this.webhookService = webhookService;
+        this.approvalService = approvalService;
     }
 
     @Transactional(readOnly = true)
@@ -344,6 +348,8 @@ public class RenewalService {
             log.info("Lifecycle sweep: overdueObligations={}, expired={}, expiringSoon={}, expiredSigs={}, expiredInvites={}, remindersSent={}",
                     overdueObligations, expiredContracts, expiringSoonContracts, expiredSignatures, expiredInvitations, remindersSent);
         }
+
+        approvalService.sweepBreachedSlas(null);
 
         // Purge expired auth tokens so auth tables and indexes stay compact
         em.createNativeQuery("DELETE FROM refresh_tokens WHERE expires_at < NOW() - INTERVAL '1 day'").executeUpdate();

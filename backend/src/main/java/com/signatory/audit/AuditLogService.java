@@ -1,5 +1,6 @@
 package com.signatory.audit;
 
+import com.signatory.common.CsvUtils;
 import com.signatory.common.PageResponse;
 import com.signatory.security.JwtService;
 import com.signatory.security.SecurityUtils;
@@ -210,6 +211,25 @@ public class AuditLogService {
             }
         } catch (Exception ignored) {}
         return null;
+    }
+
+    @Transactional(readOnly = true)
+    public byte[] exportAuditCsv(String entityType, String queryText) {
+        var page = list(entityType, null, null, null, queryText, null, null, 0, 500);
+        List<String> headers = List.of("Timestamp", "Actor", "Actor Email", "Action", "Entity Type", "Target", "Entry Hash");
+        List<Object[]> rows = new ArrayList<>();
+        for (AuditLogResponse item : page.items()) {
+            rows.add(new Object[]{
+                    item.createdAt(),
+                    item.actorName() != null ? item.actorName() : "System",
+                    item.actorEmail() != null ? item.actorEmail() : "",
+                    item.action(),
+                    item.entityType(),
+                    item.entityLabel() != null ? item.entityLabel() : "",
+                    item.entryHash() != null ? item.entryHash() : "legacy"
+            });
+        }
+        return CsvUtils.toCsvWithBom(headers, rows);
     }
 
     public record ChainVerificationResult(

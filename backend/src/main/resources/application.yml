@@ -123,6 +123,9 @@ app:
     n8n-webhook-secret: ${N8N_WEBHOOK_SECRET:}
 
 management:
+  health:
+    mail:
+      enabled: ${MAIL_ENABLED:false}
   endpoints:
     web:
       exposure:

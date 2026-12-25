@@ -2,13 +2,17 @@ import { api } from '../api.js';
 import { esc, fmtCompactMoney, statusPill } from '../utils.js';
 import { showToast } from '../components/toast.js';
 
-export async function renderAnalyticsPage(container, { session }) {
+export async function renderAnalyticsPage(container, { session, onOpenContract }) {
     const currency = session?.company?.defaultCurrency || 'USD';
     container.innerHTML = `<div class="boot-loader"><div class="spinner"></div><span>Generating analytics report...</span></div>`;
 
     try {
-        const res = await api.get('/api/v1/analytics');
+        const [res, riskRes] = await Promise.all([
+            api.get('/api/v1/analytics'),
+            api.get('/api/v1/analytics/risk-dashboard').catch(() => ({ data: null }))
+        ]);
         const r = res.data;
+        const rk = riskRes.data;
 
         const maxStatusVal = Math.max(1, ...(r.contractsByStatus || []).map(x => Number(x.totalValue || 0)));
         const maxTypeVal = Math.max(1, ...(r.contractsByType || []).map(x => Number(x.totalValue || 0)));
@@ -26,6 +30,72 @@ export async function renderAnalyticsPage(container, { session }) {
                     <button type="button" class="btn btn-primary" id="rep-export-xlsx-btn">Export Excel Report</button>
                 </div>
             </div>
+
+            ${rk ? `
+                <section class="card" style="margin-bottom:14px;">
+                    <div class="card-header">
+                        <div>
+                            <span class="card-kicker">Risk Intelligence</span>
+                            <h2 class="card-title" style="margin-top:2px;">Portfolio risk &amp; exposure posture</h2>
+                        </div>
+                        <span class="pill ${rk.riskIndex >= 60 ? 'pill-red' : rk.riskIndex >= 30 ? 'pill-amber' : 'pill-green'} tabular">
+                            Risk Index: ${rk.riskIndex}/100
+                        </span>
+                    </div>
+                    <div class="kpi-strip" style="margin-bottom:14px;">
+                        <div class="kpi-card">
+                            <div class="kpi-label"><span class="status-dot dot-amber"></span>Expiring (No Plan)</div>
+                            <div class="kpi-value-row"><span class="kpi-number tabular">${rk.expiringWithoutRenewalPlanCount}</span><span class="kpi-unit">next 60d manual</span></div>
+                        </div>
+                        <div class="kpi-card">
+                            <div class="kpi-label"><span class="status-dot dot-red"></span>Overdue Obligations</div>
+                            <div class="kpi-value-row"><span class="kpi-number tabular">${rk.overdueObligationsCount}</span><span class="kpi-unit">past due date</span></div>
+                        </div>
+                        <div class="kpi-card">
+                            <div class="kpi-label"><span class="status-dot dot-red"></span>Breached Approval SLAs</div>
+                            <div class="kpi-value-row"><span class="kpi-number tabular">${rk.breachedApprovalsCount}</span><span class="kpi-unit">needs sign-off</span></div>
+                        </div>
+                        <div class="kpi-card">
+                            <div class="kpi-label"><span class="status-dot dot-blue"></span>Pending E-Signatures</div>
+                            <div class="kpi-value-row"><span class="kpi-number tabular">${rk.pendingSignaturesCount}</span><span class="kpi-unit">awaiting signer</span></div>
+                        </div>
+                        <div class="kpi-card">
+                            <div class="kpi-label"><span class="status-dot dot-amber"></span>High-Risk Items</div>
+                            <div class="kpi-value-row"><span class="kpi-number tabular">${rk.highRiskClausesCount + rk.highRiskCounterpartiesCount}</span><span class="kpi-unit">${rk.highRiskClausesCount} clauses &middot; ${rk.highRiskCounterpartiesCount} vendors</span></div>
+                        </div>
+                    </div>
+
+                    <div class="grid-2">
+                        <div>
+                            <div class="fw-600" style="font-size:13px;margin-bottom:8px;">Expiring without renewal plan</div>
+                            ${(rk.expiringContracts || []).length ? rk.expiringContracts.map(ec => `
+                                <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border-subtle);font-size:13px;">
+                                    <div>
+                                        <span class="fw-500">${esc(ec.title)}</span>
+                                        <div class="muted" style="font-size:11.5px;">${esc(ec.contractNumber)} &middot; ${esc(ec.counterpartyName)} &middot; Due ${esc(ec.targetDate || '—')}</div>
+                                    </div>
+                                    ${onOpenContract ? `<button type="button" class="btn btn-secondary btn-sm rk-open-ctr" data-cid="${esc(ec.id)}">Review</button>` : ''}
+                                </div>
+                            `).join('') : '<div class="muted" style="font-size:12.5px;">All expiring contracts are covered.</div>'}
+                        </div>
+                        <div>
+                            <div class="fw-600" style="font-size:13px;margin-bottom:8px;">Overdue obligations &amp; pending signatures</div>
+                            ${[
+                                ...(rk.overdueObligations || []).map(o => ({ cid: o.contractId, title: o.title, meta: `Obligation · ${o.contractNumber} · Due ${o.dueDate}`, badge: o.priority })),
+                                ...(rk.pendingSignatures || []).map(s => ({ cid: s.contractId, title: `Signature: ${s.signerName}`, meta: `${s.contractNumber} · ${s.signerEmail}`, badge: 'PENDING' }))
+                            ].slice(0, 6).map(item => `
+                                <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border-subtle);font-size:13px;">
+                                    <div>
+                                        <span class="fw-500">${esc(item.title)}</span> ${statusPill(item.badge)}
+                                        <div class="muted" style="font-size:11.5px;">${esc(item.meta)}</div>
+                                    </div>
+                                    ${onOpenContract ? `<button type="button" class="btn btn-secondary btn-sm rk-open-ctr" data-cid="${esc(item.cid)}">Open</button>` : ''}
+                                </div>
+                            `).join('') || '<div class="muted" style="font-size:12.5px;">No overdue obligations or pending signatures.</div>'}
+                        </div>
+                    </div>
+                </section>
+            ` : ''}
 
             <div class="grid-2" style="margin-bottom:14px;">
                 <section class="card">
@@ -125,6 +195,9 @@ export async function renderAnalyticsPage(container, { session }) {
             } catch (err) {
                 showToast(err.message, 'error');
             }
+        });
+        container.querySelectorAll('.rk-open-ctr').forEach(btn => {
+            btn.addEventListener('click', () => onOpenContract && onOpenContract(btn.dataset.cid));
         });
     } catch (err) {
         container.innerHTML = `<div class="card text-red">${esc(err.message)}</div>`;

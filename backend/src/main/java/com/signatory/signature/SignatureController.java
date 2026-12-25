@@ -1,10 +1,14 @@
 package com.signatory.signature;
 
 import com.signatory.common.ApiResponse;
+import com.signatory.common.DownloadHeaderUtil;
 import com.signatory.common.PageResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -49,6 +53,21 @@ public class SignatureController {
     public ApiResponse<Void> cancel(@PathVariable UUID id) {
         signatureService.cancelRequest(id);
         return ApiResponse.message("Signature request cancelled.");
+    }
+
+    @PostMapping("/{id}/remind")
+    public ApiResponse<SignatureService.CreatedSignatureDto> remind(@PathVariable UUID id) {
+        return ApiResponse.ok("Signature reminder sent.", signatureService.remindRequest(id));
+    }
+
+    @GetMapping("/{id}/certificate.pdf")
+    public ResponseEntity<byte[]> certificatePdf(@PathVariable UUID id) {
+        var payload = signatureService.generateCompletionCertificatePdf(id);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, DownloadHeaderUtil.contentDisposition("attachment", payload.fileName()))
+                .header("X-Content-Type-Options", "nosniff")
+                .contentType(MediaType.APPLICATION_PDF)
+                .body(payload.pdfBytes());
     }
 
     @GetMapping("/public/{token}")

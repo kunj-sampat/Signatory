@@ -9,4 +9,5 @@ import java.util.UUID;
 public interface ContractCommentRepository extends JpaRepository<ContractComment, UUID> {
     List<ContractComment> findByCompanyIdAndContractIdAndDeletedAtIsNullOrderByCreatedAtAsc(UUID companyId, UUID contractId);
     Optional<ContractComment> findByIdAndCompanyIdAndDeletedAtIsNull(UUID id, UUID companyId);
+    boolean existsByCompanyId(UUID companyId);
 }

@@ -51,6 +51,27 @@ public class Obligation {
     @Column(name = "created_by", nullable = false)
     private UUID createdBy;
 
+    @Column(name = "evidence_file_name")
+    private String evidenceFileName;
+
+    @Column(name = "evidence_file_path", length = 500)
+    private String evidenceFilePath;
+
+    @Column(name = "evidence_mime_type", length = 120)
+    private String evidenceMimeType;
+
+    @Column(name = "evidence_file_size_bytes")
+    private Long evidenceFileSizeBytes;
+
+    @Column(name = "evidence_sha256", length = 64)
+    private String evidenceSha256;
+
+    @Column(name = "evidence_uploaded_by")
+    private UUID evidenceUploadedBy;
+
+    @Column(name = "evidence_uploaded_at")
+    private Instant evidenceUploadedAt;
+
     @Version
     @Column(nullable = false)
     private Long version;
@@ -93,6 +114,20 @@ public class Obligation {
     public void setCompletedBy(UUID completedBy) { this.completedBy = completedBy; }
     public UUID getCreatedBy() { return createdBy; }
     public void setCreatedBy(UUID createdBy) { this.createdBy = createdBy; }
+    public String getEvidenceFileName() { return evidenceFileName; }
+    public void setEvidenceFileName(String evidenceFileName) { this.evidenceFileName = evidenceFileName; }
+    public String getEvidenceFilePath() { return evidenceFilePath; }
+    public void setEvidenceFilePath(String evidenceFilePath) { this.evidenceFilePath = evidenceFilePath; }
+    public String getEvidenceMimeType() { return evidenceMimeType; }
+    public void setEvidenceMimeType(String evidenceMimeType) { this.evidenceMimeType = evidenceMimeType; }
+    public Long getEvidenceFileSizeBytes() { return evidenceFileSizeBytes; }
+    public void setEvidenceFileSizeBytes(Long evidenceFileSizeBytes) { this.evidenceFileSizeBytes = evidenceFileSizeBytes; }
+    public String getEvidenceSha256() { return evidenceSha256; }
+    public void setEvidenceSha256(String evidenceSha256) { this.evidenceSha256 = evidenceSha256; }
+    public UUID getEvidenceUploadedBy() { return evidenceUploadedBy; }
+    public void setEvidenceUploadedBy(UUID evidenceUploadedBy) { this.evidenceUploadedBy = evidenceUploadedBy; }
+    public Instant getEvidenceUploadedAt() { return evidenceUploadedAt; }
+    public void setEvidenceUploadedAt(Instant evidenceUploadedAt) { this.evidenceUploadedAt = evidenceUploadedAt; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
 }

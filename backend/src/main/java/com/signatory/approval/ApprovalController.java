@@ -66,4 +66,10 @@ public class ApprovalController {
     ) {
         return ApiResponse.ok("Comment added.", approvalService.addComment(contractId, request));
     }
+
+    @PostMapping("/run-sla-check")
+    public ApiResponse<ApprovalService.SlaSweepResult> runSlaCheck() {
+        var result = approvalService.runSlaCheckForCurrentCompany();
+        return ApiResponse.ok("Approval SLA check finished (" + result.escalatedCount() + " escalated).", result);
+    }
 }

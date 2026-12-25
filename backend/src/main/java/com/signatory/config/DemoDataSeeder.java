@@ -6,6 +6,8 @@ import com.signatory.approval.ContractApproval;
 import com.signatory.approval.ContractApprovalRepository;
 import com.signatory.audit.AuditLogService;
 import com.signatory.contract.Contract;
+import com.signatory.contract.ContractComment;
+import com.signatory.contract.ContractCommentRepository;
 import com.signatory.contract.ContractRepository;
 import com.signatory.contract.ContractVersion;
 import com.signatory.contract.ContractVersionRepository;
@@ -14,7 +16,14 @@ import com.signatory.counterparty.CounterpartyRepository;
 import com.signatory.notification.NotificationService;
 import com.signatory.obligation.Obligation;
 import com.signatory.obligation.ObligationRepository;
+import com.signatory.security.JwtService;
+import com.signatory.signature.SignatureRequest;
+import com.signatory.signature.SignatureRequestRepository;
 import com.signatory.storage.FileStorageService;
+import com.signatory.template.ClauseLibraryItem;
+import com.signatory.template.ClauseLibraryRepository;
+import com.signatory.template.ContractTemplate;
+import com.signatory.template.ContractTemplateRepository;
 import com.signatory.workspace.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -54,6 +63,10 @@ public class DemoDataSeeder implements ApplicationRunner {
     private final AuditLogService auditLogService;
     private final FileStorageService storageService;
     private final PasswordEncoder passwordEncoder;
+    private final ContractTemplateRepository templateRepository;
+    private final ClauseLibraryRepository clauseRepository;
+    private final SignatureRequestRepository signatureRepository;
+    private final ContractCommentRepository commentRepository;
 
     public DemoDataSeeder(
             AppProperties properties,
@@ -69,7 +82,11 @@ public class DemoDataSeeder implements ApplicationRunner {
             NotificationService notificationService,
             AuditLogService auditLogService,
             FileStorageService storageService,
-            PasswordEncoder passwordEncoder
+            PasswordEncoder passwordEncoder,
+            ContractTemplateRepository templateRepository,
+            ClauseLibraryRepository clauseRepository,
+            SignatureRequestRepository signatureRepository,
+            ContractCommentRepository commentRepository
     ) {
         this.properties = properties;
         this.companyRepository = companyRepository;
@@ -85,6 +102,10 @@ public class DemoDataSeeder implements ApplicationRunner {
         this.auditLogService = auditLogService;
         this.storageService = storageService;
         this.passwordEncoder = passwordEncoder;
+        this.templateRepository = templateRepository;
+        this.clauseRepository = clauseRepository;
+        this.signatureRepository = signatureRepository;
+        this.commentRepository = commentRepository;
     }
 
     @Override
@@ -93,7 +114,9 @@ public class DemoDataSeeder implements ApplicationRunner {
         if (!properties.demo().seedEnabled()) {
             return;
         }
-        if (userRepository.existsByEmailIgnoreCase("admin@signatory.demo")) {
+        UserAccount existingAdmin = userRepository.findByEmailIgnoreCase("admin@signatory.demo").orElse(null);
+        if (existingAdmin != null) {
+            seedRichEnterpriseFixtures(existingAdmin.getCompanyId(), existingAdmin);
             return;
         }
 
@@ -201,7 +224,157 @@ public class DemoDataSeeder implements ApplicationRunner {
         auditLogService.record(cid, admin.getId(), admin.getEmail(), admin.getFullName(),
                 "DEMO_WORKSPACE_SEEDED", "COMPANY", cid, company.getName(), Map.of("contracts", 5, "users", 5));
 
+        seedRichEnterpriseFixtures(cid, admin);
         log.info("Demo workspace seeded. Login with admin@signatory.demo / SignatoryDemo!1");
+    }
+
+    private void seedRichEnterpriseFixtures(UUID cid, UserAccount admin) {
+        Instant now = Instant.now();
+        UserAccount legal = userRepository.findByEmailIgnoreCase("legal@signatory.demo").orElse(admin);
+        UserAccount approver = userRepository.findByEmailIgnoreCase("approver@signatory.demo").orElse(admin);
+
+        if (!templateRepository.existsByCompanyId(cid)) {
+            ContractTemplate t1 = new ContractTemplate();
+            t1.setCompanyId(cid);
+            t1.setName("Enterprise Cloud MSA (Standard)");
+            t1.setContractType("MSA");
+            t1.setDescription("Standard master services agreement with 99.95% SLA, annual liability cap, and mutual indemnification.");
+            t1.setDefaultNoticeDays(45);
+            t1.setDefaultValue(new BigDecimal("180000.00"));
+            t1.setDefaultCurrency("USD");
+            t1.setBodyTemplate("MASTER SERVICES AGREEMENT\nPrepared for: {{party_name}}\nEffective: {{effective_date}}\nContract Value: {{currency}} {{contract_value}}\nNotice Period: {{notice_days}} days\n\n1. Services & SLA: Vendor guarantees 99.95% monthly platform availability.\n2. Fees & Payment: Invoices payable Net 30 from receipt.\n3. Governing Law: State of Delaware.");
+            t1.setVariables(List.of("party_name", "effective_date", "contract_value", "currency", "notice_days"));
+            t1.setCreatedBy(legal.getId());
+
+            ContractTemplate t2 = new ContractTemplate();
+            t2.setCompanyId(cid);
+            t2.setName("Mutual Non-Disclosure Agreement");
+            t2.setContractType("NDA");
+            t2.setDescription("Two-way confidentiality agreement with 3-year survival period.");
+            t2.setDefaultNoticeDays(30);
+            t2.setDefaultValue(BigDecimal.ZERO);
+            t2.setDefaultCurrency("USD");
+            t2.setBodyTemplate("MUTUAL NON-DISCLOSURE AGREEMENT\nBetween Northbridge Holdings and {{party_name}}\nEffective: {{effective_date}}\n\n1. Confidential Information: Strictly protected for 36 months.\n2. Permitted Use: Solely for evaluating the proposed commercial relationship.");
+            t2.setVariables(List.of("party_name", "effective_date"));
+            t2.setCreatedBy(legal.getId());
+
+            ContractTemplate t3 = new ContractTemplate();
+            t3.setCompanyId(cid);
+            t3.setName("Vendor Data Processing Addendum");
+            t3.setContractType("VENDOR_AGREEMENT");
+            t3.setDescription("GDPR & SOC2-aligned security schedule for sub-processors.");
+            t3.setDefaultNoticeDays(60);
+            t3.setDefaultValue(new BigDecimal("50000.00"));
+            t3.setDefaultCurrency("USD");
+            t3.setBodyTemplate("DATA PROCESSING ADDENDUM\nProcessor: {{party_name}}\nEffective: {{effective_date}}\nValue Cap: {{currency}} {{contract_value}}\n\n1. Security Controls: Processor maintains SOC2 Type II certification and AES-256 encryption.\n2. Breach Notification: Within 48 hours of discovery.");
+            t3.setVariables(List.of("party_name", "effective_date", "contract_value", "currency"));
+            t3.setCreatedBy(legal.getId());
+
+            templateRepository.saveAll(List.of(t1, t2, t3));
+        }
+
+        if (!clauseRepository.existsByCompanyId(cid)) {
+            ClauseLibraryItem cl1 = createClause(cid, legal.getId(), "Mutual Limitation of Liability (12M Fees)", "LIABILITY", "HIGH",
+                    "Except for confidentiality breaches or indemnification claims, each party's aggregate liability shall not exceed twelve (12) months of fees paid prior to the claim.",
+                    "Super-cap of 24 months fees for data protection or IP infringement.", "Require General Counsel sign-off before waiving liability cap.", 14, now);
+            ClauseLibraryItem cl2 = createClause(cid, legal.getId(), "SOC2 & Breach Notification Covenant", "DATA_PROTECTION", "HIGH",
+                    "Vendor shall maintain annual SOC2 Type II attestation and notify Customer without undue delay and within 48 hours upon confirming any security incident.",
+                    "ISO 27001 certification acceptable for EU/UK suppliers.", "Mandatory for all SaaS and hosted vendors handling customer records.", 9, now);
+            ClauseLibraryItem cl3 = createClause(cid, legal.getId(), "Standard Termination for Convenience", "TERMINATION", "MEDIUM",
+                    "Either party may terminate this Agreement for convenience upon providing written notice matching the designated notice period prior to renewal.",
+                    "90-day termination notice for strategic infrastructure providers.", "Check auto-renewal cutoff before approving.", 11, now);
+            ClauseLibraryItem cl4 = createClause(cid, legal.getId(), "Net 30 Commercial Payment Terms", "PAYMENT", "LOW",
+                    "Customer shall remit undisputed invoice amounts within thirty (30) calendar days of invoice date; disputed amounts must be notified within 10 business days.",
+                    "Net 45 permitted for enterprise procurement orders.", "Finance standard.", 19, now);
+            ClauseLibraryItem cl5 = createClause(cid, legal.getId(), "Mutual Confidentiality Survival (3 Years)", "CONFIDENTIALITY", "LOW",
+                    "All Confidential Information disclosed hereunder shall remain protected for three (3) years following expiration or termination of this Agreement.",
+                    null, "Do not reduce below 2 years.", 16, now);
+
+            clauseRepository.saveAll(List.of(cl1, cl2, cl3, cl4, cl5));
+        }
+
+        if (!signatureRepository.existsByCompanyId(cid) || !commentRepository.existsByCompanyId(cid)) {
+            List<Contract> demoContracts = contractRepository.findByCompanyIdAndDeletedAtIsNull(cid);
+            Contract activeContract = demoContracts.stream().filter(c -> "CTR-2026-101".equals(c.getContractNumber())).findFirst().orElse(null);
+            Contract pendingContract = demoContracts.stream().filter(c -> "CTR-2026-103".equals(c.getContractNumber())).findFirst().orElse(null);
+
+            if (!signatureRepository.existsByCompanyId(cid) && activeContract != null) {
+                SignatureRequest signedDemo = new SignatureRequest();
+                signedDemo.setCompanyId(cid);
+                signedDemo.setContractId(activeContract.getId());
+                signedDemo.setVersionId(activeContract.getCurrentVersionId());
+                signedDemo.setSignerName("Priya Nair");
+                signedDemo.setSignerEmail("priya@kestlecloud.example");
+                signedDemo.setRequestedBy(legal.getId());
+                signedDemo.setTokenHash(JwtService.sha256Hex("demo-signed-" + UUID.randomUUID()));
+                signedDemo.setStatus("SIGNED");
+                signedDemo.setSignedName("Priya Nair");
+                signedDemo.setSignatureNote("Countersigned on behalf of Kestle Cloud Systems.");
+                signedDemo.setSignerIp("198.51.100.42");
+                signedDemo.setSignedUserAgent("Signatory Enterprise Signing Portal");
+                if (activeContract.getCurrentVersionId() != null) {
+                    versionRepository.findByIdAndCompanyId(activeContract.getCurrentVersionId(), cid)
+                            .ifPresent(v -> signedDemo.setDocumentSha256(v.getFileChecksumSha256()));
+                }
+                signedDemo.setSignedAt(now.minusSeconds(86400L * 5));
+                signedDemo.setExpiresAt(now.plusSeconds(86400L * 9));
+                signatureRepository.save(signedDemo);
+
+                if (pendingContract != null) {
+                    SignatureRequest pendingDemo = new SignatureRequest();
+                    pendingDemo.setCompanyId(cid);
+                    pendingDemo.setContractId(pendingContract.getId());
+                    pendingDemo.setVersionId(pendingContract.getCurrentVersionId());
+                    pendingDemo.setSignerName("Hannah Cole");
+                    pendingDemo.setSignerEmail("hcole@lydcott.example");
+                    pendingDemo.setRequestedBy(admin.getId());
+                    pendingDemo.setTokenHash(JwtService.sha256Hex("demo-pending-" + UUID.randomUUID()));
+                    pendingDemo.setStatus("PENDING");
+                    pendingDemo.setExpiresAt(now.plusSeconds(86400L * 10));
+                    signatureRepository.save(pendingDemo);
+                }
+            }
+
+            if (!commentRepository.existsByCompanyId(cid)) {
+                if (activeContract != null) {
+                    ContractComment cm1 = new ContractComment();
+                    cm1.setCompanyId(cid);
+                    cm1.setContractId(activeContract.getId());
+                    cm1.setAuthorId(legal.getId());
+                    cm1.setBody("Confirmed SOC2 Type II addendum and 24-month liability cap. @" + admin.getEmail() + " ready for ongoing SLA tracking.");
+                    cm1.setMentionedUserIds(List.of(admin.getId()));
+                    commentRepository.save(cm1);
+                }
+                if (pendingContract != null) {
+                    ContractComment cm2 = new ContractComment();
+                    cm2.setCompanyId(cid);
+                    cm2.setContractId(pendingContract.getId());
+                    cm2.setAuthorId(admin.getId());
+                    cm2.setBody("@" + approver.getEmail() + " please verify Q1–Q4 fleet insurance attachment prior to final sign-off.");
+                    cm2.setMentionedUserIds(List.of(approver.getId()));
+                    commentRepository.save(cm2);
+                }
+            }
+        }
+    }
+
+    private ClauseLibraryItem createClause(
+            UUID cid, UUID legalId, String title, String category, String risk,
+            String stdText, String fallback, String guidance, int usageCount, Instant now
+    ) {
+        ClauseLibraryItem cl = new ClauseLibraryItem();
+        cl.setCompanyId(cid);
+        cl.setTitle(title);
+        cl.setCategory(category);
+        cl.setRiskLevel(risk);
+        cl.setStandardText(stdText);
+        cl.setFallbackText(fallback);
+        cl.setGuidance(guidance);
+        cl.setUsageCount(usageCount);
+        cl.setApprovedBy(legalId);
+        cl.setApprovedAt(now);
+        cl.setCreatedBy(legalId);
+        return cl;
     }
 
     private UserAccount createUser(UUID cid, String email, String name, String title, String role, String hash, Instant now) {

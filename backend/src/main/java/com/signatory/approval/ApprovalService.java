@@ -25,6 +25,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -140,6 +141,7 @@ public class ApprovalService {
                 throw new BusinessException(approver.getFullName() + " does not have an approval-eligible role.");
             }
 
+            int safeSlaHours = req.slaHours() != null ? Math.min(Math.max(req.slaHours(), 1), 2160) : 72;
             ContractApproval approval = new ContractApproval();
             approval.setCompanyId(companyId);
             approval.setContractId(contractId);
@@ -148,7 +150,8 @@ public class ApprovalService {
             approval.setAssignedBy(current.userId());
             approval.setSequenceOrder(seq++);
             approval.setStatus("PENDING");
-            approval.setDueDate(req.dueDate() != null ? req.dueDate() : LocalDate.now().plusDays(5));
+            approval.setSlaHours(safeSlaHours);
+            approval.setDueDate(req.dueDate() != null ? req.dueDate() : LocalDate.now().plusDays(Math.max(1, (int) Math.ceil(safeSlaHours / 24.0))));
             approval.setNotifiedAt(Instant.now());
             approvalRepository.save(approval);
             created.add(approval);
@@ -379,6 +382,81 @@ public class ApprovalService {
                 .toList();
     }
 
+    /** Manually triggers an SLA breach & escalation sweep inside the caller's tenant workspace. */
+    @Transactional
+    public SlaSweepResult runSlaCheckForCurrentCompany() {
+        SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER");
+        UUID companyId = SecurityUtils.currentCompanyId();
+        int escalated = sweepBreachedSlas(companyId);
+        return new SlaSweepResult(escalated, Instant.now());
+    }
+
+    /** Idempotent SLA breach detector invoked both on demand and by the daily lifecycle scheduler. */
+    @Transactional
+    public int sweepBreachedSlas(UUID optionalCompanyId) {
+        List<ContractApproval> pending = approvalRepository.findPendingUnescalatedForSlaSweep(optionalCompanyId);
+        Instant now = Instant.now();
+        LocalDate today = LocalDate.now();
+        int escalatedCount = 0;
+
+        for (ContractApproval approval : pending) {
+            int slaHours = Math.max(1, approval.getSlaHours());
+            Instant slaDeadline = approval.getCreatedAt().plus(slaHours, ChronoUnit.HOURS);
+            boolean overdueDate = approval.getDueDate() != null && approval.getDueDate().isBefore(today);
+            if (now.isBefore(slaDeadline) && !overdueDate) {
+                continue;
+            }
+
+            Contract contract = contractRepository.findByIdAndCompanyId(approval.getContractId(), approval.getCompanyId()).orElse(null);
+            if (contract == null || "ARCHIVED".equals(contract.getStatus())) {
+                continue;
+            }
+
+            List<UserAccount> admins = userRepository.findByCompanyIdAndRoleAndStatus(approval.getCompanyId(), "ADMIN", "ACTIVE");
+            if (admins.isEmpty()) {
+                admins = userRepository.findByCompanyIdAndRoleAndStatus(approval.getCompanyId(), "LEGAL_MANAGER", "ACTIVE");
+            }
+            if (admins.isEmpty()) {
+                continue;
+            }
+
+            UserAccount primaryTarget = admins.stream()
+                    .filter(a -> !a.getId().equals(approval.getApproverId()))
+                    .findFirst()
+                    .orElse(admins.get(0));
+
+            approval.setEscalatedAt(now);
+            approval.setEscalatedTo(primaryTarget.getId());
+            approvalRepository.save(approval);
+
+            recordHistory(approval.getCompanyId(), contract.getId(), approval.getId(), primaryTarget.getId(),
+                    "SLA_ESCALATED", "Approval exceeded " + slaHours + "h SLA; escalated to " + primaryTarget.getFullName());
+
+            for (UserAccount target : admins) {
+                notificationService.notifyUser(
+                        approval.getCompanyId(), target.getId(), "APPROVAL",
+                        "Approval SLA breached: " + contract.getContractNumber(),
+                        "\"" + contract.getTitle() + "\" exceeded its " + slaHours + "h approval SLA and has been escalated.",
+                        "CONTRACT", contract.getId()
+                );
+                emailService.sendApprovalNotification(
+                        target.getEmail(), target.getFullName(),
+                        contract.getContractNumber(), contract.getTitle(),
+                        "Approval SLA escalated",
+                        "A pending approval step exceeded its " + slaHours + "h SLA and requires review."
+                );
+            }
+
+            auditLogService.record(approval.getCompanyId(), primaryTarget.getId(), primaryTarget.getEmail(), primaryTarget.getFullName(),
+                    "APPROVAL_SLA_ESCALATED", "CONTRACT", contract.getId(),
+                    contract.getContractNumber() + " — " + contract.getTitle(),
+                    Map.of("approvalId", approval.getId().toString(), "slaHours", slaHours));
+            cacheService.evictCompany(approval.getCompanyId());
+            escalatedCount++;
+        }
+        return escalatedCount;
+    }
+
     private void recordHistory(UUID companyId, UUID contractId, UUID approvalId, UUID actorId, String action, String comment) {
         ApprovalHistory history = new ApprovalHistory();
         history.setCompanyId(companyId);
@@ -397,8 +475,11 @@ public class ApprovalService {
     public record AssignApproversRequest(
             @NotEmpty List<UUID> approverIds,
             LocalDate dueDate,
+            @jakarta.validation.constraints.Min(1) @jakarta.validation.constraints.Max(2160) Integer slaHours,
             @Size(max = 500) String note
     ) {}
+
+    public record SlaSweepResult(int escalatedCount, Instant checkedAt) {}
 
     public record ApprovalDecisionRequest(
             @NotNull String decision,
@@ -429,17 +510,41 @@ public class ApprovalService {
             int sequenceOrder,
             String status,
             LocalDate dueDate,
+            int slaHours,
+            Instant slaDeadlineAt,
+            String slaStatus,
+            Instant escalatedAt,
             String decisionComment,
             Instant decidedAt,
             Instant createdAt
     ) {
         static ApprovalQueueItemDto from(ContractApprovalRepository.ApprovalQueueProjection p) {
+            int sla = p.getSlaHours() > 0 ? p.getSlaHours() : 72;
+            Instant deadline = p.getCreatedAt().plus(sla, ChronoUnit.HOURS);
+            String slaStatus;
+            if ("APPROVED".equals(p.getStatus()) || "REJECTED".equals(p.getStatus())) {
+                slaStatus = (p.getDecidedAt() != null && !p.getDecidedAt().isAfter(deadline)) ? "MET" : "CLOSED_LATE";
+            } else if ("CANCELLED".equals(p.getStatus())) {
+                slaStatus = "CANCELLED";
+            } else if (p.getEscalatedAt() != null) {
+                slaStatus = "ESCALATED";
+            } else {
+                Instant now = Instant.now();
+                boolean datePassed = p.getDueDate() != null && p.getDueDate().isBefore(LocalDate.now());
+                if (now.isAfter(deadline) || datePassed) {
+                    slaStatus = "BREACHED";
+                } else if (ChronoUnit.HOURS.between(now, deadline) <= Math.max(4, sla / 4)) {
+                    slaStatus = "AT_RISK";
+                } else {
+                    slaStatus = "ON_TIME";
+                }
+            }
             return new ApprovalQueueItemDto(
                     p.getId(), p.getContractId(), p.getContractNumber(), p.getContractTitle(),
                     p.getCounterpartyName(), p.getContractValue(), p.getCurrency(),
                     p.getApproverId(), p.getApproverName(), p.getAssignedBy(), p.getAssignedByName(),
-                    p.getSequenceOrder(), p.getStatus(), p.getDueDate(), p.getDecisionComment(),
-                    p.getDecidedAt(), p.getCreatedAt()
+                    p.getSequenceOrder(), p.getStatus(), p.getDueDate(), sla, deadline, slaStatus,
+                    p.getEscalatedAt(), p.getDecisionComment(), p.getDecidedAt(), p.getCreatedAt()
             );
         }
     }

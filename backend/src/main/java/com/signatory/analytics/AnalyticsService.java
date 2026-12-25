@@ -1,5 +1,6 @@
 package com.signatory.analytics;
 
+import com.signatory.common.CsvUtils;
 import com.signatory.common.WorkspaceCacheService;
 import com.signatory.security.SecurityUtils;
 import jakarta.persistence.EntityManager;
@@ -237,18 +238,159 @@ public class AnalyticsService {
     }
 
     private String csvCell(Object val) {
-        if (val == null) return "";
-        String str = val.toString();
-        // Prevent CSV formula injection in spreadsheet tools
-        if (!str.isEmpty() && (str.charAt(0) == '=' || str.charAt(0) == '+' || str.charAt(0) == '-' || str.charAt(0) == '@')) {
-            str = "'" + str;
-        }
-        boolean needsQuotes = str.contains(",") || str.contains("\"") || str.contains("\n") || str.contains("\r");
-        if (needsQuotes) {
-            return "\"" + str.replace("\"", "\"\"") + "\"";
-        }
-        return str;
+        return CsvUtils.escapeCell(val);
     }
+
+    /** Computes enterprise risk posture across expiring renewals, overdue obligations, pending signatures, approvals, and high-risk clauses. */
+    @Transactional(readOnly = true)
+    @SuppressWarnings("unchecked")
+    public RiskDashboardDto getRiskDashboard() {
+        UUID companyId = SecurityUtils.currentCompanyId();
+        return cacheService.getOrCompute(companyId, "risk_dashboard", CACHE_TTL_MS, () -> {
+            List<Object[]> expRows = em.createNativeQuery("""
+                    SELECT c.id, c.contract_number, c.title, COALESCE(cp.name, 'Unassigned'),
+                           COALESCE(c.renewal_date, c.expiry_date) AS target_date,
+                           c.contract_value, c.currency, c.renewal_type
+                    FROM contracts c
+                    LEFT JOIN counterparties cp ON cp.id = c.counterparty_id
+                    WHERE c.company_id = :companyId
+                      AND c.deleted_at IS NULL
+                      AND c.archived_at IS NULL
+                      AND c.status IN ('ACTIVE', 'EXPIRING_SOON')
+                      AND COALESCE(c.renewal_date, c.expiry_date) IS NOT NULL
+                      AND COALESCE(c.renewal_date, c.expiry_date) <= CURRENT_DATE + 60
+                      AND c.renewal_type IN ('MANUAL', 'NONE')
+                    ORDER BY COALESCE(c.renewal_date, c.expiry_date) ASC
+                    LIMIT 8
+                    """)
+                    .setParameter("companyId", companyId)
+                    .getResultList();
+
+            List<RiskContractItem> expiringContracts = expRows.stream().map(r -> new RiskContractItem(
+                    (UUID) r[0], (String) r[1], (String) r[2], (String) r[3],
+                    r[4] != null ? ((java.sql.Date) r[4]).toLocalDate().toString() : null,
+                    (BigDecimal) r[5], (String) r[6], (String) r[7]
+            )).toList();
+
+            List<Object[]> obRows = em.createNativeQuery("""
+                    SELECT o.id, o.contract_id, c.contract_number, o.title, o.priority, o.due_date, u.full_name
+                    FROM obligations o
+                    JOIN contracts c ON c.id = o.contract_id AND c.company_id = o.company_id AND c.deleted_at IS NULL
+                    JOIN users u ON u.id = o.assigned_to
+                    WHERE o.company_id = :companyId
+                      AND (o.status = 'OVERDUE' OR (o.status IN ('OPEN', 'IN_PROGRESS') AND o.due_date < CURRENT_DATE))
+                    ORDER BY o.due_date ASC
+                    LIMIT 8
+                    """)
+                    .setParameter("companyId", companyId)
+                    .getResultList();
+
+            List<RiskObligationItem> overdueObligations = obRows.stream().map(r -> new RiskObligationItem(
+                    (UUID) r[0], (UUID) r[1], (String) r[2], (String) r[3], (String) r[4],
+                    r[5] != null ? ((java.sql.Date) r[5]).toLocalDate().toString() : null,
+                    (String) r[6]
+            )).toList();
+
+            List<Object[]> sigRows = em.createNativeQuery("""
+                    SELECT sr.id, sr.contract_id, c.contract_number, c.title, sr.signer_name, sr.signer_email, sr.expires_at
+                    FROM signature_requests sr
+                    JOIN contracts c ON c.id = sr.contract_id AND c.company_id = sr.company_id AND c.deleted_at IS NULL
+                    WHERE sr.company_id = :companyId
+                      AND sr.status = 'PENDING'
+                    ORDER BY sr.expires_at ASC
+                    LIMIT 8
+                    """)
+                    .setParameter("companyId", companyId)
+                    .getResultList();
+
+            List<RiskSignatureItem> pendingSignatures = sigRows.stream().map(r -> new RiskSignatureItem(
+                    (UUID) r[0], (UUID) r[1], (String) r[2], (String) r[3],
+                    (String) r[4], (String) r[5], r[6] != null ? r[6].toString() : null
+            )).toList();
+
+            List<Object[]> clauseRows = em.createNativeQuery("""
+                    SELECT id, title, category, risk_level, usage_count
+                    FROM clause_library
+                    WHERE company_id = :companyId AND risk_level IN ('HIGH', 'MEDIUM')
+                    ORDER BY CASE WHEN risk_level = 'HIGH' THEN 0 ELSE 1 END, usage_count DESC
+                    LIMIT 8
+                    """)
+                    .setParameter("companyId", companyId)
+                    .getResultList();
+
+            List<RiskClauseItem> flaggedClauses = clauseRows.stream().map(r -> new RiskClauseItem(
+                    (UUID) r[0], (String) r[1], (String) r[2], (String) r[3], ((Number) r[4]).intValue()
+            )).toList();
+
+            long expCount = ((Number) em.createNativeQuery("""
+                    SELECT COUNT(*) FROM contracts
+                    WHERE company_id = :companyId AND deleted_at IS NULL AND archived_at IS NULL
+                      AND status IN ('ACTIVE', 'EXPIRING_SOON')
+                      AND COALESCE(renewal_date, expiry_date) <= CURRENT_DATE + 60
+                      AND renewal_type IN ('MANUAL', 'NONE')
+                    """).setParameter("companyId", companyId).getSingleResult()).longValue();
+
+            long obCount = ((Number) em.createNativeQuery("""
+                    SELECT COUNT(*) FROM obligations
+                    WHERE company_id = :companyId
+                      AND (status = 'OVERDUE' OR (status IN ('OPEN', 'IN_PROGRESS') AND due_date < CURRENT_DATE))
+                    """).setParameter("companyId", companyId).getSingleResult()).longValue();
+
+            long sigCount = ((Number) em.createNativeQuery("""
+                    SELECT COUNT(*) FROM signature_requests WHERE company_id = :companyId AND status = 'PENDING'
+                    """).setParameter("companyId", companyId).getSingleResult()).longValue();
+
+            long highClauseCount = ((Number) em.createNativeQuery("""
+                    SELECT COUNT(*) FROM clause_library WHERE company_id = :companyId AND risk_level = 'HIGH'
+                    """).setParameter("companyId", companyId).getSingleResult()).longValue();
+
+            long breachedApprovalsCount = ((Number) em.createNativeQuery("""
+                    SELECT COUNT(*) FROM contract_approvals
+                    WHERE company_id = :companyId AND status = 'PENDING'
+                      AND (escalated_at IS NOT NULL OR created_at + (sla_hours || ' hours')::interval < NOW()
+                           OR (due_date IS NOT NULL AND due_date < CURRENT_DATE))
+                    """).setParameter("companyId", companyId).getSingleResult()).longValue();
+
+            long highRiskCpCount = ((Number) em.createNativeQuery("""
+                    SELECT COUNT(*) FROM counterparties WHERE company_id = :companyId AND risk_rating = 'HIGH' AND status = 'ACTIVE'
+                    """).setParameter("companyId", companyId).getSingleResult()).longValue();
+
+            long rawRiskScore = Math.min(100L,
+                    expCount * 12 + obCount * 14 + sigCount * 6 + breachedApprovalsCount * 15 + highClauseCount * 8 + highRiskCpCount * 10);
+
+            return new RiskDashboardDto(
+                    rawRiskScore,
+                    expCount,
+                    obCount,
+                    sigCount,
+                    breachedApprovalsCount,
+                    highClauseCount,
+                    highRiskCpCount,
+                    expiringContracts,
+                    overdueObligations,
+                    pendingSignatures,
+                    flaggedClauses
+            );
+        });
+    }
+
+    public record RiskContractItem(UUID id, String contractNumber, String title, String counterpartyName, String targetDate, BigDecimal contractValue, String currency, String renewalType) {}
+    public record RiskObligationItem(UUID id, UUID contractId, String contractNumber, String title, String priority, String dueDate, String assigneeName) {}
+    public record RiskSignatureItem(UUID id, UUID contractId, String contractNumber, String contractTitle, String signerName, String signerEmail, String expiresAt) {}
+    public record RiskClauseItem(UUID id, String title, String category, String riskLevel, int usageCount) {}
+    public record RiskDashboardDto(
+            long riskIndex,
+            long expiringWithoutRenewalPlanCount,
+            long overdueObligationsCount,
+            long pendingSignaturesCount,
+            long breachedApprovalsCount,
+            long highRiskClausesCount,
+            long highRiskCounterpartiesCount,
+            List<RiskContractItem> expiringContracts,
+            List<RiskObligationItem> overdueObligations,
+            List<RiskSignatureItem> pendingSignatures,
+            List<RiskClauseItem> flaggedClauses
+    ) {}
 
     private CategoryStat toCategoryStat(Object[] row) {
         return new CategoryStat((String) row[0], ((Number) row[1]).longValue(), (BigDecimal) row[2]);

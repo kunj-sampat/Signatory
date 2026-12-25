@@ -9,4 +9,6 @@ import java.util.UUID;
 public interface ClauseLibraryRepository extends JpaRepository<ClauseLibraryItem, UUID>, JpaSpecificationExecutor<ClauseLibraryItem> {
 
     Optional<ClauseLibraryItem> findByIdAndCompanyId(UUID id, UUID companyId);
+
+    boolean existsByCompanyId(UUID companyId);
 }

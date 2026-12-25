@@ -54,6 +54,18 @@ public class SignatureRequest {
     @Column(name = "expires_at", nullable = false)
     private Instant expiresAt;
 
+    @Column(name = "reminder_sent_at")
+    private Instant reminderSentAt;
+
+    @Column(name = "reminder_count", nullable = false)
+    private int reminderCount = 0;
+
+    @Column(name = "signed_user_agent", length = 300)
+    private String signedUserAgent;
+
+    @Column(name = "document_sha256", length = 64)
+    private String documentSha256;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 
@@ -94,6 +106,14 @@ public class SignatureRequest {
     public void setSignedAt(Instant signedAt) { this.signedAt = signedAt; }
     public Instant getExpiresAt() { return expiresAt; }
     public void setExpiresAt(Instant expiresAt) { this.expiresAt = expiresAt; }
+    public Instant getReminderSentAt() { return reminderSentAt; }
+    public void setReminderSentAt(Instant reminderSentAt) { this.reminderSentAt = reminderSentAt; }
+    public int getReminderCount() { return reminderCount; }
+    public void setReminderCount(int reminderCount) { this.reminderCount = reminderCount; }
+    public String getSignedUserAgent() { return signedUserAgent; }
+    public void setSignedUserAgent(String signedUserAgent) { this.signedUserAgent = signedUserAgent; }
+    public String getDocumentSha256() { return documentSha256; }
+    public void setDocumentSha256(String documentSha256) { this.documentSha256 = documentSha256; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
 }

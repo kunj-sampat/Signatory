@@ -6,7 +6,7 @@ import { showToast } from '../components/toast.js';
 import { setChatbotContractContext } from '../components/chatbot.js';
 import { openClausePickerModal } from './templates.js';
 
-export async function renderContractsPage(container, { session, initialFilters = {}, onNavigateToCompare, onOpenCounterparty }) {
+export async function renderContractsPage(container, { session, initialFilters = {}, onNavigateToCompare, onOpenCounterparty, onRefreshShell }) {
     const user = session?.user || {};
     const canEdit = ['ADMIN', 'LEGAL_MANAGER', 'EMPLOYEE'].includes(user.role);
     const canArchive = ['ADMIN', 'LEGAL_MANAGER'].includes(user.role);
@@ -14,6 +14,8 @@ export async function renderContractsPage(container, { session, initialFilters =
 
     const state = {
         status: initialFilters.status || '',
+        contractType: initialFilters.contractType || '',
+        tag: initialFilters.tag || '',
         missingData: Boolean(initialFilters.missingData),
         query: initialFilters.query || '',
         page: 0,
@@ -33,6 +35,8 @@ export async function renderContractsPage(container, { session, initialFilters =
             sortDir: 'desc'
         });
         if (state.status) params.set('status', state.status);
+        if (state.contractType) params.set('contractType', state.contractType);
+        if (state.tag) params.set('tag', state.tag);
         if (state.missingData) params.set('missingData', 'true');
         if (state.query) params.set('query', state.query);
 
@@ -137,9 +141,14 @@ export async function renderContractsPage(container, { session, initialFilters =
                         ${pillBtn('Missing data', s.missingDataCount, state.missingData, 'data-filter-status="" data-missing="1"')}
                         ${pillBtn('Archived', s.archivedCount, state.status === 'ARCHIVED', 'data-filter-status="ARCHIVED" data-missing="0"')}
                     </div>
-                    <div class="search-input-wrap">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-                        <input type="search" class="input search-input" id="ctr-search-input" value="${esc(state.query)}" placeholder="Search titles, numbers, or document text">
+                    <div class="search-input-wrap" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                        ${state.contractType ? `<button type="button" class="btn btn-secondary btn-sm" id="ctr-clear-type-btn">Type: ${esc(state.contractType)} &times;</button>` : ''}
+                        ${state.tag ? `<button type="button" class="btn btn-secondary btn-sm" id="ctr-clear-tag-btn">Tag: ${esc(state.tag)} &times;</button>` : ''}
+                        <div class="search-input-wrap">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                            <input type="search" class="input search-input" id="ctr-search-input" value="${esc(state.query)}" placeholder="Search titles, numbers, or document text">
+                        </div>
+                        ${user.role !== 'VIEWER' ? `<button type="button" class="btn btn-secondary btn-sm" id="ctr-save-view-btn" title="Save current filter to sidebar">Save view</button>` : ''}
                     </div>
                 </div>
 
@@ -221,6 +230,61 @@ export async function renderContractsPage(container, { session, initialFilters =
         document.getElementById('ctr-next-btn')?.addEventListener('click', () => { state.page += 1; load(); });
         document.getElementById('ctr-add-btn')?.addEventListener('click', () => openContractFormModal(null, load));
         document.getElementById('ctr-import-btn')?.addEventListener('click', () => openBulkImportModal(load));
+        document.getElementById('ctr-clear-type-btn')?.addEventListener('click', () => { state.contractType = ''; state.page = 0; load(); });
+        document.getElementById('ctr-clear-tag-btn')?.addEventListener('click', () => { state.tag = ''; state.page = 0; load(); });
+        document.getElementById('ctr-save-view-btn')?.addEventListener('click', () => {
+            openModal({
+                title: 'Save filtered view',
+                maxWidth: '400px',
+                bodyHtml: `
+                    <form id="ctr-sv-form" class="form-grid">
+                        <div class="form-field full">
+                            <label class="form-label">View name *</label>
+                            <input name="name" class="input" required maxlength="60" placeholder="e.g. Expiring vendor agreements">
+                        </div>
+                        <div class="form-field full">
+                            <label class="form-label">Folder accent</label>
+                            <select name="color" class="select">
+                                <option value="blue">Blue</option>
+                                <option value="orange">Amber</option>
+                                <option value="green">Green</option>
+                                <option value="gray">Neutral</option>
+                            </select>
+                        </div>
+                    </form>
+                `,
+                footerHtml: `
+                    <button type="button" class="btn btn-secondary" id="ctr-sv-cancel">Cancel</button>
+                    <button type="submit" form="ctr-sv-form" class="btn btn-primary">Save to sidebar</button>
+                `,
+                onMount() {
+                    document.getElementById('ctr-sv-cancel')?.addEventListener('click', closeOverlay);
+                    document.getElementById('ctr-sv-form')?.addEventListener('submit', async (e) => {
+                        e.preventDefault();
+                        const fd = new FormData(e.target);
+                        const filterParams = {};
+                        if (state.status) filterParams.status = state.status;
+                        if (state.contractType) filterParams.contractType = state.contractType;
+                        if (state.tag) filterParams.tag = state.tag;
+                        if (state.missingData) filterParams.missingData = true;
+                        if (state.query) filterParams.query = state.query;
+                        try {
+                            await api.post('/api/v1/workspace/saved-views', {
+                                name: fd.get('name'),
+                                color: fd.get('color'),
+                                targetPage: 'contracts',
+                                filterParams
+                            });
+                            showToast('Saved view added to sidebar', 'success');
+                            closeOverlay();
+                            if (onRefreshShell) await onRefreshShell();
+                        } catch (err) {
+                            showToast(err.message, 'error');
+                        }
+                    });
+                }
+            });
+        });
         container.querySelectorAll('.ctr-cp-link').forEach(btn => {
             btn.addEventListener('click', () => onOpenCounterparty && onOpenCounterparty(btn.dataset.cpid));
         });
@@ -428,13 +492,14 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
     });
 
     try {
-        const [ctrRes, appRes, obRes, sigRes, usersRes, alertRes] = await Promise.all([
+        const [ctrRes, appRes, obRes, sigRes, usersRes, alertRes, commentRes] = await Promise.all([
             api.get(`/api/v1/contracts/${contractId}`),
             api.get(`/api/v1/approvals/contracts/${contractId}`),
             api.get(`/api/v1/obligations?contractId=${contractId}&size=50`),
             api.get(`/api/v1/signatures/contracts/${contractId}`),
             api.getCached('/api/v1/workspace/users/directory', 60000),
-            api.get(`/api/v1/renewals/alerts?contractId=${contractId}`).catch(() => ({ data: [] }))
+            api.get(`/api/v1/renewals/alerts?contractId=${contractId}`).catch(() => ({ data: [] })),
+            api.get(`/api/v1/contracts/${contractId}/comments`).catch(() => ({ data: [] }))
         ]);
 
         const c = ctrRes.data;
@@ -444,6 +509,7 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
         const signatures = sigRes.data || [];
         const users = usersRes.data || [];
         const alerts = alertRes.data || [];
+        const comments = commentRes.data || [];
         let activeTab = 'overview';
 
         const openDocPreview = async (versionId = null, fileName = 'Document') => {
@@ -514,6 +580,7 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
                     <button type="button" class="tab-btn ${activeTab === 'signatures' ? 'active' : ''}" data-tab="signatures">Signatures (${signatures.length})</button>
                     <button type="button" class="tab-btn ${activeTab === 'obligations' ? 'active' : ''}" data-tab="obligations">Obligations (${obligations.length})</button>
                     <button type="button" class="tab-btn ${activeTab === 'alerts' ? 'active' : ''}" data-tab="alerts">Alerts (${alerts.length})</button>
+                    <button type="button" class="tab-btn ${activeTab === 'comments' ? 'active' : ''}" data-tab="comments">Comments (${comments.length})</button>
                 </div>
 
                 <div id="drw-tab-panel"></div>
@@ -696,7 +763,12 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
                                     <label class="form-label">Due date</label>
                                     <input type="date" name="dueDate" class="input">
                                 </div>
-                                <div class="form-field full">
+                                <div class="form-field">
+                                    <label class="form-label">SLA (hours)</label>
+                                    <input type="number" name="slaHours" class="input" min="1" max="2160" value="72">
+                                </div>
+                                <div class="form-field">
+                                    <label class="form-label">Note</label>
                                     <input type="text" name="note" class="input" placeholder="Review note for approver...">
                                 </div>
                             </div>
@@ -709,7 +781,7 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
                         ${appData.approvals.length ? appData.approvals.map(a => `
                             <div style="padding:10px 0;border-bottom:1px solid var(--border-subtle);display:flex;justify-content:space-between;align-items:center;gap:10px;">
                                 <div>
-                                    <div class="fw-500">${esc(a.approverName)} &middot; ${statusPill(a.status)}</div>
+                                    <div class="fw-500">${esc(a.approverName)} &middot; ${statusPill(a.status)} <span class="pill ${a.slaStatus === 'BREACHED' || a.slaStatus === 'ESCALATED' ? 'pill-red' : a.slaStatus === 'AT_RISK' ? 'pill-amber' : 'pill-gray'}" style="font-size:10.5px;">${esc((a.slaStatus || 'ON_TIME').replace(/_/g, ' '))} (${a.slaHours || 72}h)</span></div>
                                     <div class="muted" style="font-size:12px;">Due ${fmtDate(a.dueDate)}${a.decisionComment ? ` &middot; "${esc(a.decisionComment)}"` : ''}</div>
                                 </div>
                                 ${a.status === 'PENDING' && ['ADMIN', 'LEGAL_MANAGER', 'APPROVER'].includes(api.session?.user?.role) ? `
@@ -744,6 +816,7 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
                         await api.post(`/api/v1/approvals/contracts/${c.id}/assign`, {
                             approverIds: [fd.get('approverId')],
                             dueDate: fd.get('dueDate') || null,
+                            slaHours: fd.get('slaHours') ? Number(fd.get('slaHours')) : 72,
                             note: fd.get('note') || null
                         });
                         showToast('Approver assigned and notified', 'success');
@@ -796,12 +869,16 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
                         <div id="drw-sig-link-box" style="margin-bottom:12px;"></div>
                     ` : ''}
                     ${signatures.length ? signatures.map(s => `
-                        <div style="padding:10px 0;border-bottom:1px solid var(--border-subtle);display:flex;justify-content:space-between;align-items:center;gap:10px;">
+                        <div style="padding:10px 0;border-bottom:1px solid var(--border-subtle);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
                             <div>
                                 <div class="fw-500">${esc(s.signerName)} (${esc(s.signerEmail)}) &middot; ${statusPill(s.status)}</div>
-                                <div class="muted" style="font-size:12px;">${s.signedAt ? 'Signed ' + fmtDateTime(s.signedAt) : 'Expires ' + fmtDateTime(s.expiresAt)}${s.signatureNote ? ` &middot; "${esc(s.signatureNote)}"` : ''}</div>
+                                <div class="muted" style="font-size:12px;">${s.signedAt ? 'Signed ' + fmtDateTime(s.signedAt) : 'Expires ' + fmtDateTime(s.expiresAt)}${s.reminderCount > 0 ? ` &middot; ${s.reminderCount} reminder(s)` : ''}${s.signatureNote ? ` &middot; "${esc(s.signatureNote)}"` : ''}</div>
                             </div>
-                            ${s.status === 'PENDING' && canEdit ? `<button type="button" class="btn btn-ghost btn-sm text-red drw-cancel-sig" data-sid="${esc(s.id)}">Cancel</button>` : ''}
+                            <div style="display:flex;gap:6px;">
+                                ${s.status === 'PENDING' && canEdit ? `<button type="button" class="btn btn-secondary btn-sm drw-remind-sig" data-sid="${esc(s.id)}">Remind</button>` : ''}
+                                ${s.status === 'SIGNED' ? `<button type="button" class="btn btn-primary btn-sm drw-cert-sig" data-sid="${esc(s.id)}">Certificate PDF</button>` : ''}
+                                ${s.status === 'PENDING' && canEdit ? `<button type="button" class="btn btn-ghost btn-sm text-red drw-cancel-sig" data-sid="${esc(s.id)}">Cancel</button>` : ''}
+                            </div>
                         </div>
                     `).join('') : '<div class="muted">No e-signature requests sent for this contract yet.</div>'}
                 `;
@@ -836,6 +913,36 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
                     }
                 });
 
+                panel.querySelectorAll('.drw-remind-sig').forEach(btn => {
+                    btn.addEventListener('click', async () => {
+                        try {
+                            const res = await api.post(`/api/v1/signatures/${btn.dataset.sid}/remind`);
+                            showToast('Signature reminder sent', 'success');
+                            if (res.data?.signingLinkPreview) {
+                                const box = document.getElementById('drw-sig-link-box');
+                                if (box) {
+                                    box.innerHTML = `<div class="info-banner">Reminder link (SMTP off): <a href="${esc(res.data.signingLinkPreview)}" target="_blank" style="text-decoration:underline;">Open signing page</a></div>`;
+                                }
+                            } else {
+                                openContractDetailDrawer(c.id, { canEdit, canArchive, onChanged, onNavigateToCompare, onOpenCounterparty });
+                            }
+                        } catch (err) {
+                            showToast(err.message, 'error');
+                        }
+                    });
+                });
+
+                panel.querySelectorAll('.drw-cert-sig').forEach(btn => {
+                    btn.addEventListener('click', async () => {
+                        try {
+                            await api.download(`/api/v1/signatures/${btn.dataset.sid}/certificate.pdf`, `signatory-certificate-${c.contractNumber}.pdf`);
+                            showToast('Completion certificate downloaded', 'success');
+                        } catch (err) {
+                            showToast(err.message, 'error');
+                        }
+                    });
+                });
+
                 panel.querySelectorAll('.drw-cancel-sig').forEach(btn => {
                     btn.addEventListener('click', async () => {
                         await api.post(`/api/v1/signatures/${btn.dataset.sid}/cancel`);
@@ -861,16 +968,21 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
                         </form>
                     ` : ''}
                     ${obligations.length ? obligations.map(o => `
-                        <div style="padding:10px 0;border-bottom:1px solid var(--border-subtle);display:flex;justify-content:space-between;align-items:center;gap:10px;">
+                        <div style="padding:10px 0;border-bottom:1px solid var(--border-subtle);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
                             <div>
                                 <div class="fw-500">${esc(o.title)} &middot; ${statusPill(o.status)}</div>
                                 <div class="muted" style="font-size:12px;">Assigned to ${esc(o.assignedToName)} &middot; Due ${fmtDate(o.dueDate)} &middot; ${o.progressPercent}%</div>
+                                ${o.evidenceFileName ? `<div style="margin-top:4px;"><button type="button" class="btn btn-ghost btn-sm drw-dl-ev" data-oid="${esc(o.id)}" data-name="${esc(o.evidenceFileName)}" style="padding:0;color:var(--accent-blue);">Evidence: ${esc(o.evidenceFileName)}</button></div>` : ''}
                             </div>
-                            ${o.status !== 'COMPLETED' && api.session?.user?.role !== 'VIEWER' ? `
-                                <button type="button" class="btn btn-secondary btn-sm drw-complete-ob" data-oid="${esc(o.id)}">Mark done</button>
-                            ` : ''}
+                            <div style="display:flex;gap:6px;">
+                                ${api.session?.user?.role !== 'VIEWER' ? `<button type="button" class="btn btn-secondary btn-sm drw-up-ev" data-oid="${esc(o.id)}">${o.evidenceFileName ? 'Replace evidence' : 'Upload evidence'}</button>` : ''}
+                                ${o.status !== 'COMPLETED' && api.session?.user?.role !== 'VIEWER' ? `
+                                    <button type="button" class="btn btn-secondary btn-sm drw-complete-ob" data-oid="${esc(o.id)}">Mark done</button>
+                                ` : ''}
+                            </div>
                         </div>
                     `).join('') : '<div class="muted">No obligations assigned to this contract yet.</div>'}
+                    <input type="file" id="drw-ob-ev-input" accept=".pdf,.docx,.png,.jpg,.jpeg,.txt,.md" hidden>
                 `;
 
                 document.getElementById('drw-add-ob-form')?.addEventListener('submit', async (e) => {
@@ -895,11 +1007,43 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
                         try {
                             await api.put(`/api/v1/obligations/${btn.dataset.oid}`, { status: 'COMPLETED', progressPercent: 100 });
                             showToast('Obligation completed', 'success');
-                            openContractDetailDrawer(c.id, { canEdit, canArchive, onChanged, onNavigateToCompare });
+                            openContractDetailDrawer(c.id, { canEdit, canArchive, onChanged, onNavigateToCompare, onOpenCounterparty });
                         } catch (err) {
                             showToast(err.message, 'error');
                         }
                     });
+                });
+
+                panel.querySelectorAll('.drw-dl-ev').forEach(btn => {
+                    btn.addEventListener('click', async () => {
+                        try {
+                            await api.download(`/api/v1/obligations/${btn.dataset.oid}/evidence/download`, btn.dataset.name || 'evidence');
+                        } catch (err) {
+                            showToast(err.message, 'error');
+                        }
+                    });
+                });
+
+                let drwUploadObId = null;
+                const drwEvInput = document.getElementById('drw-ob-ev-input');
+                panel.querySelectorAll('.drw-up-ev').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        drwUploadObId = btn.dataset.oid;
+                        if (drwEvInput) { drwEvInput.value = ''; drwEvInput.click(); }
+                    });
+                });
+                drwEvInput?.addEventListener('change', async () => {
+                    const file = drwEvInput.files?.[0];
+                    if (!file || !drwUploadObId) return;
+                    const fd = new FormData();
+                    fd.append('file', file);
+                    try {
+                        await api.upload(`/api/v1/obligations/${drwUploadObId}/evidence`, fd);
+                        showToast('Obligation evidence uploaded', 'success');
+                        openContractDetailDrawer(c.id, { canEdit, canArchive, onChanged, onNavigateToCompare, onOpenCounterparty });
+                    } catch (err) {
+                        showToast(err.message, 'error');
+                    }
                 });
             } else if (activeTab === 'alerts') {
                 panel.innerHTML = `
@@ -936,6 +1080,68 @@ export async function openContractDetailDrawer(contractId, { canEdit = true, can
                     await api.post(`/api/v1/renewals/alerts/${btn.dataset.aid}/snooze`, { snoozeDays: 7, note: 'Snoozed 7 days on contract record' });
                     showToast('Alert snoozed for 7 days', 'success');
                     openContractDetailDrawer(c.id, { canEdit, canArchive, onChanged, onNavigateToCompare, onOpenCounterparty });
+                }));
+            } else if (activeTab === 'comments') {
+                const canComment = api.session?.user?.role !== 'VIEWER';
+                const currentUserId = api.session?.user?.id;
+                const isAdmin = api.session?.user?.role === 'ADMIN';
+                panel.innerHTML = `
+                    ${canComment ? `
+                        <form id="drw-comment-form" style="border:1px solid var(--border-default);border-radius:var(--radius-md);padding:12px;margin-bottom:14px;">
+                            <div class="fw-600" style="font-size:13px;margin-bottom:6px;">Internal discussion &amp; @mentions</div>
+                            <textarea name="body" id="drw-comment-input" class="textarea" rows="3" required maxlength="2000" placeholder="Add a note or mention a teammate (e.g. @legal@signatory.demo)..."></textarea>
+                            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap;">
+                                <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
+                                    <span class="muted" style="font-size:11.5px;">Mention:</span>
+                                    ${users.slice(0, 4).map(u => `<button type="button" class="btn btn-ghost btn-sm drw-mention-chip" data-email="${esc(u.email)}" style="font-size:11.5px;padding:2px 6px;">@${esc(u.fullName.split(' ')[0])}</button>`).join('')}
+                                </div>
+                                <button type="submit" class="btn btn-primary btn-sm">Post comment</button>
+                            </div>
+                        </form>
+                    ` : ''}
+                    <div id="drw-comments-list">
+                        ${comments.length ? comments.map(cm => `
+                            <div style="padding:10px 0;border-bottom:1px solid var(--border-subtle);">
+                                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                                    <div>
+                                        <span class="fw-600" style="font-size:13px;">${esc(cm.authorName)}</span>
+                                        <span class="muted" style="font-size:11.5px;margin-left:6px;">${fmtDateTime(cm.createdAt)}</span>
+                                    </div>
+                                    ${(cm.authorId === currentUserId || isAdmin) ? `<button type="button" class="btn btn-ghost btn-sm text-red drw-del-comment" data-cmid="${esc(cm.id)}" style="font-size:11.5px;">Delete</button>` : ''}
+                                </div>
+                                <div style="font-size:13px;margin-top:4px;white-space:pre-wrap;">${esc(cm.body)}</div>
+                            </div>
+                        `).join('') : '<div class="muted">No comments on this agreement yet. Mention a teammate with @email to notify them in-app.</div>'}
+                    </div>
+                `;
+
+                panel.querySelectorAll('.drw-mention-chip').forEach(chip => chip.addEventListener('click', () => {
+                    const input = document.getElementById('drw-comment-input');
+                    if (!input) return;
+                    input.value = `${input.value}${input.value && !input.value.endsWith(' ') ? ' ' : ''}@${chip.dataset.email} `;
+                    input.focus();
+                }));
+
+                document.getElementById('drw-comment-form')?.addEventListener('submit', async (e) => {
+                    e.preventDefault();
+                    const fd = new FormData(e.target);
+                    try {
+                        await api.post(`/api/v1/contracts/${c.id}/comments`, { body: fd.get('body') });
+                        showToast('Comment posted', 'success');
+                        openContractDetailDrawer(c.id, { canEdit, canArchive, onChanged, onNavigateToCompare, onOpenCounterparty });
+                    } catch (err) {
+                        showToast(err.message, 'error');
+                    }
+                });
+
+                panel.querySelectorAll('.drw-del-comment').forEach(btn => btn.addEventListener('click', async () => {
+                    try {
+                        await api.del(`/api/v1/contracts/${c.id}/comments/${btn.dataset.cmid}`);
+                        showToast('Comment deleted');
+                        openContractDetailDrawer(c.id, { canEdit, canArchive, onChanged, onNavigateToCompare, onOpenCounterparty });
+                    } catch (err) {
+                        showToast(err.message, 'error');
+                    }
                 }));
             }
         };

@@ -11,4 +11,6 @@ public interface ContractTemplateRepository extends JpaRepository<ContractTempla
     Optional<ContractTemplate> findByIdAndCompanyIdAndActiveTrue(UUID id, UUID companyId);
 
     boolean existsByCompanyIdAndNameIgnoreCaseAndActiveTrue(UUID companyId, String name);
+
+    boolean existsByCompanyId(UUID companyId);
 }

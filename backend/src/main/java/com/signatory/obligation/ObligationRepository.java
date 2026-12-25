@@ -35,6 +35,10 @@ public interface ObligationRepository extends JpaRepository<Obligation, UUID> {
                    o.priority AS priority,
                    o.progress_percent AS progressPercent,
                    o.completed_at AS completedAt,
+                   o.evidence_file_name AS evidenceFileName,
+                   o.evidence_mime_type AS evidenceMimeType,
+                   o.evidence_file_size_bytes AS evidenceFileSizeBytes,
+                   o.evidence_uploaded_at AS evidenceUploadedAt,
                    o.updated_at AS updatedAt
             FROM obligations o
             JOIN contracts c ON c.id = o.contract_id AND c.company_id = o.company_id AND c.deleted_at IS NULL
@@ -72,6 +76,10 @@ public interface ObligationRepository extends JpaRepository<Obligation, UUID> {
                    o.priority AS priority,
                    o.progress_percent AS progressPercent,
                    o.completed_at AS completedAt,
+                   o.evidence_file_name AS evidenceFileName,
+                   o.evidence_mime_type AS evidenceMimeType,
+                   o.evidence_file_size_bytes AS evidenceFileSizeBytes,
+                   o.evidence_uploaded_at AS evidenceUploadedAt,
                    o.updated_at AS updatedAt
             FROM obligations o
             JOIN contracts c ON c.id = o.contract_id AND c.company_id = o.company_id AND c.deleted_at IS NULL
@@ -145,6 +153,10 @@ public interface ObligationRepository extends JpaRepository<Obligation, UUID> {
         String getPriority();
         short getProgressPercent();
         Instant getCompletedAt();
+        String getEvidenceFileName();
+        String getEvidenceMimeType();
+        Long getEvidenceFileSizeBytes();
+        Instant getEvidenceUploadedAt();
         Instant getUpdatedAt();
     }
 

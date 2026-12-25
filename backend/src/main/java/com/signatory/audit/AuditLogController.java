@@ -65,4 +65,19 @@ public class AuditLogController {
                 .contentType(MediaType.parseMediaType(XLSX_MIME))
                 .body(xlsx);
     }
+
+    @GetMapping("/export.csv")
+    public ResponseEntity<byte[]> exportCsv(
+            @RequestParam(required = false) String entityType,
+            @RequestParam(required = false) String query
+    ) {
+        SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER", "APPROVER", "EMPLOYEE");
+        byte[] csv = auditLogService.exportAuditCsv(entityType, query);
+        String filename = "signatory-audit-export-" + LocalDate.now() + ".csv";
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, DownloadHeaderUtil.contentDisposition("attachment", filename))
+                .header("X-Content-Type-Options", "nosniff")
+                .contentType(MediaType.parseMediaType("text/csv; charset=UTF-8"))
+                .body(csv);
+    }
 }

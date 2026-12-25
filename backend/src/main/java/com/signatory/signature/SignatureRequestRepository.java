@@ -17,6 +17,8 @@ public interface SignatureRequestRepository extends JpaRepository<SignatureReque
 
     Optional<SignatureRequest> findByIdAndCompanyId(UUID id, UUID companyId);
 
+    boolean existsByCompanyId(UUID companyId);
+
     @Query(value = """
             SELECT sr.id AS id,
                    sr.contract_id AS contractId,
@@ -33,6 +35,9 @@ public interface SignatureRequestRepository extends JpaRepository<SignatureReque
                    sr.signature_note AS signatureNote,
                    sr.signed_at AS signedAt,
                    sr.expires_at AS expiresAt,
+                   sr.reminder_sent_at AS reminderSentAt,
+                   sr.reminder_count AS reminderCount,
+                   sr.document_sha256 AS documentSha256,
                    sr.created_at AS createdAt
             FROM signature_requests sr
             JOIN contracts c ON c.id = sr.contract_id AND c.company_id = sr.company_id AND c.deleted_at IS NULL
@@ -84,6 +89,9 @@ public interface SignatureRequestRepository extends JpaRepository<SignatureReque
                    sr.signature_note AS signatureNote,
                    sr.signed_at AS signedAt,
                    sr.expires_at AS expiresAt,
+                   sr.reminder_sent_at AS reminderSentAt,
+                   sr.reminder_count AS reminderCount,
+                   sr.document_sha256 AS documentSha256,
                    sr.created_at AS createdAt
             FROM signature_requests sr
             JOIN contracts c ON c.id = sr.contract_id AND c.company_id = sr.company_id AND c.deleted_at IS NULL
@@ -110,6 +118,9 @@ public interface SignatureRequestRepository extends JpaRepository<SignatureReque
         String getSignatureNote();
         Instant getSignedAt();
         Instant getExpiresAt();
+        Instant getReminderSentAt();
+        int getReminderCount();
+        String getDocumentSha256();
         Instant getCreatedAt();
     }
 }

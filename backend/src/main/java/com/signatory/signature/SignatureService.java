@@ -25,12 +25,25 @@ import com.signatory.workspace.UserAccountRepository;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.pdmodel.font.PDType1Font;
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
+import java.awt.Color;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
@@ -129,6 +142,10 @@ public class SignatureService {
         sr.setCompanyId(companyId);
         sr.setContractId(contractId);
         sr.setVersionId(contract.getCurrentVersionId());
+        if (contract.getCurrentVersionId() != null) {
+            versionRepository.findByIdAndCompanyId(contract.getCurrentVersionId(), companyId)
+                    .ifPresent(v -> sr.setDocumentSha256(v.getFileChecksumSha256()));
+        }
         sr.setSignerName(req.signerName().trim());
         sr.setSignerEmail(signerEmail);
         sr.setSignerUserId(req.signerUserId());
@@ -162,6 +179,97 @@ public class SignatureService {
 
         String previewLink = properties.mail().enabled() ? null : properties.frontendBaseUrl() + "/#sign?token=" + rawToken;
         return new CreatedSignatureDto(sr.getId(), sr.getStatus(), sr.getExpiresAt(), previewLink);
+    }
+
+    /** Sends a manual signature reminder with a freshly rotated token so the original hash never needs decryption. */
+    @Transactional
+    public CreatedSignatureDto remindRequest(UUID signatureId) {
+        SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER", "EMPLOYEE");
+        UserPrincipal current = SecurityUtils.currentUser();
+        UUID companyId = current.companyId();
+
+        SignatureRequest sr = signatureRepository.findByIdAndCompanyId(signatureId, companyId)
+                .orElseThrow(() -> new ResourceNotFoundException("Signature request not found."));
+        if (!"PENDING".equals(sr.getStatus())) {
+            throw new BusinessException("Reminders can only be sent for pending signature requests.");
+        }
+        if (sr.getExpiresAt().isBefore(Instant.now())) {
+            sr.setStatus("EXPIRED");
+            signatureRepository.save(sr);
+            throw new BusinessException("This signature request has already expired.");
+        }
+
+        Contract contract = contractRepository.findByIdAndCompanyId(sr.getContractId(), companyId)
+                .orElseThrow(() -> new ResourceNotFoundException("Contract not found."));
+        if ("EMPLOYEE".equals(current.role()) && !contract.getOwnerId().equals(current.userId()) && !contract.getCreatedBy().equals(current.userId())) {
+            throw new ForbiddenException("Employees can only remind signers for contracts they own or created.");
+        }
+
+        String rawToken = jwtService.generateOpaqueToken();
+        sr.setTokenHash(JwtService.sha256Hex(rawToken));
+        sr.setReminderSentAt(Instant.now());
+        sr.setReminderCount(sr.getReminderCount() + 1);
+        signatureRepository.save(sr);
+
+        if (sr.getSignerUserId() != null) {
+            notificationService.notifyUser(
+                    companyId, sr.getSignerUserId(), "CONTRACT",
+                    "Signature reminder: " + contract.getContractNumber(),
+                    current.fullName() + " reminded you to sign \"" + contract.getTitle() + "\".",
+                    "CONTRACT", contract.getId()
+            );
+        }
+
+        emailService.sendSignatureRequest(
+                sr.getSignerEmail(),
+                sr.getSignerName(),
+                current.fullName(),
+                contract.getContractNumber(),
+                contract.getTitle(),
+                rawToken
+        );
+
+        auditLogService.recordCurrent("SIGNATURE_REMINDER_SENT", "CONTRACT", contract.getId(),
+                contract.getContractNumber() + " -> " + sr.getSignerEmail(),
+                Map.of("signatureRequestId", sr.getId().toString(), "reminderCount", sr.getReminderCount()));
+
+        String previewLink = properties.mail().enabled() ? null : properties.frontendBaseUrl() + "/#sign?token=" + rawToken;
+        return new CreatedSignatureDto(sr.getId(), sr.getStatus(), sr.getExpiresAt(), previewLink);
+    }
+
+    /** Generates a clean PDF Completion Certificate for any executed e-signature request in the caller's workspace. */
+    @Transactional(readOnly = true)
+    public CertificatePdfPayload generateCompletionCertificatePdf(UUID signatureId) {
+        UUID companyId = SecurityUtils.currentCompanyId();
+        SignatureRequest sr = signatureRepository.findByIdAndCompanyId(signatureId, companyId)
+                .orElseThrow(() -> new ResourceNotFoundException("Signature request not found."));
+        if (!"SIGNED".equals(sr.getStatus())) {
+            throw new BusinessException("Completion certificates are only available once a request is signed.");
+        }
+
+        Contract contract = contractRepository.findByIdAndCompanyId(sr.getContractId(), companyId)
+                .orElseThrow(() -> new ResourceNotFoundException("Contract not found."));
+        Company company = companyRepository.findById(companyId).orElse(null);
+        Counterparty cp = contract.getCounterpartyId() != null
+                ? counterpartyRepository.findByIdAndCompanyId(contract.getCounterpartyId(), companyId).orElse(null)
+                : null;
+        String versionSha = sr.getDocumentSha256();
+        int versionNum = contract.getCurrentVersionNumber();
+        String fileName = "Not attached";
+        if (sr.getVersionId() != null) {
+            ContractVersion v = versionRepository.findByIdAndCompanyId(sr.getVersionId(), companyId).orElse(null);
+            if (v != null) {
+                versionNum = v.getVersionNumber();
+                fileName = v.getFileName();
+                if (versionSha == null) versionSha = v.getFileChecksumSha256();
+            }
+        }
+
+        byte[] pdfBytes = buildCertificatePdfBytes(sr, contract, company, cp, fileName, versionNum, versionSha);
+        auditLogService.recordCurrent("SIGNATURE_CERTIFICATE_DOWNLOADED", "CONTRACT", contract.getId(),
+                contract.getContractNumber() + " -> " + sr.getSignerEmail(),
+                Map.of("signatureRequestId", sr.getId().toString()));
+        return new CertificatePdfPayload("signatory-certificate-" + contract.getContractNumber() + ".pdf", pdfBytes);
     }
 
     @Transactional
@@ -242,6 +350,11 @@ public class SignatureService {
         sr.setSignedName(req.signedName().trim());
         sr.setSignatureNote(blankToNull(req.note()));
         sr.setSignerIp(clientIp);
+        sr.setSignedUserAgent(resolveUserAgent());
+        if (sr.getDocumentSha256() == null && sr.getVersionId() != null) {
+            versionRepository.findByIdAndCompanyId(sr.getVersionId(), sr.getCompanyId())
+                    .ifPresent(v -> sr.setDocumentSha256(v.getFileChecksumSha256()));
+        }
         sr.setSignedAt(Instant.now());
         signatureRepository.save(sr);
 
@@ -312,6 +425,152 @@ public class SignatureService {
         return (val == null || val.isBlank()) ? null : val.trim();
     }
 
+    private String resolveUserAgent() {
+        try {
+            if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs) {
+                String ua = attrs.getRequest().getHeader("User-Agent");
+                if (ua != null && !ua.isBlank()) {
+                    return ua.length() > 290 ? ua.substring(0, 290) : ua;
+                }
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private byte[] buildCertificatePdfBytes(
+            SignatureRequest sr,
+            Contract contract,
+            Company company,
+            Counterparty cp,
+            String fileName,
+            int versionNum,
+            String docSha256
+    ) {
+        try (PDDocument doc = new PDDocument(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            PDPage page = new PDPage(PDRectangle.LETTER);
+            doc.addPage(page);
+
+            PDType1Font fontBold = new PDType1Font(Standard14Fonts.FontName.HELVETICA_BOLD);
+            PDType1Font fontReg = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            PDType1Font fontMono = new PDType1Font(Standard14Fonts.FontName.COURIER);
+
+            float margin = 48f;
+            float pageW = page.getMediaBox().getWidth();
+            float contentW = pageW - (margin * 2);
+            DateTimeFormatter utcFmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss 'UTC'").withZone(ZoneOffset.UTC);
+
+            try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
+                // Dark enterprise header bar
+                cs.setNonStrokingColor(new Color(23, 23, 23));
+                cs.addRect(0, 706, pageW, 86);
+                cs.fill();
+
+                cs.beginText();
+                cs.setNonStrokingColor(Color.WHITE);
+                cs.setFont(fontBold, 18);
+                cs.newLineAtOffset(margin, 756);
+                cs.showText("SIGNATORY");
+                cs.setFont(fontReg, 10);
+                cs.newLineAtOffset(0, -18);
+                cs.showText("ELECTRONIC SIGNATURE COMPLETION CERTIFICATE");
+                cs.endText();
+
+                float y = 668f;
+                cs.beginText();
+                cs.setNonStrokingColor(new Color(23, 23, 23));
+                cs.setFont(fontBold, 13);
+                cs.newLineAtOffset(margin, y);
+                cs.showText(sanitizePdfText(contract.getTitle()));
+                cs.setFont(fontReg, 10);
+                cs.setNonStrokingColor(new Color(102, 102, 102));
+                cs.newLineAtOffset(0, -16);
+                cs.showText("Contract Number: " + sanitizePdfText(contract.getContractNumber())
+                        + "  |  Workspace: " + sanitizePdfText(company != null ? company.getName() : "Signatory")
+                        + "  |  Status: EXECUTED");
+                cs.endText();
+
+                y -= 42f;
+                cs.setStrokingColor(new Color(220, 220, 216));
+                cs.moveTo(margin, y);
+                cs.lineTo(margin + contentW, y);
+                cs.stroke();
+
+                String[][] rows = new String[][]{
+                        {"Envelope ID", sr.getId().toString()},
+                        {"Counterparty", cp != null ? cp.getName() : "Unassigned"},
+                        {"Agreement Type", contract.getContractType().replace('_', ' ')},
+                        {"Document Version", "v" + versionNum + " (" + fileName + ")"},
+                        {"Document SHA-256", docSha256 != null ? docSha256 : "Metadata execution (no binary version attached)"},
+                        {"Authorized Signer", sr.getSignerName() + " <" + sr.getSignerEmail() + ">"},
+                        {"Adopted Signature", sr.getSignedName() != null ? sr.getSignedName() : sr.getSignerName()},
+                        {"Executed Timestamp", sr.getSignedAt() != null ? utcFmt.format(sr.getSignedAt()) : "—"},
+                        {"Signer IP Address", sr.getSignerIp() != null ? sr.getSignerIp() : "Not recorded"},
+                        {"Client User-Agent", sr.getSignedUserAgent() != null ? sr.getSignedUserAgent() : "Verified web session"},
+                        {"Signer Note", sr.getSignatureNote() != null ? sr.getSignatureNote() : "None"},
+                        {"Reminders Sent", String.valueOf(sr.getReminderCount())}
+                };
+
+                y -= 26f;
+                for (String[] pair : rows) {
+                    cs.setNonStrokingColor(new Color(247, 247, 245));
+                    cs.addRect(margin, y - 6f, contentW, 24f);
+                    cs.fill();
+
+                    cs.beginText();
+                    cs.setNonStrokingColor(new Color(100, 100, 100));
+                    cs.setFont(fontBold, 9.5f);
+                    cs.newLineAtOffset(margin + 10f, y + 3f);
+                    cs.showText(pair[0]);
+                    cs.endText();
+
+                    cs.beginText();
+                    cs.setNonStrokingColor(new Color(23, 23, 23));
+                    cs.setFont(pair[0].contains("SHA-256") || pair[0].contains("Envelope") ? fontMono : fontReg, 9.5f);
+                    cs.newLineAtOffset(margin + 150f, y + 3f);
+                    cs.showText(truncateForPdf(sanitizePdfText(pair[1]), 62));
+                    cs.endText();
+                    y -= 28f;
+                }
+
+                // Footer verification stamp
+                cs.setStrokingColor(new Color(210, 210, 206));
+                cs.moveTo(margin, 72f);
+                cs.lineTo(margin + contentW, 72f);
+                cs.stroke();
+
+                cs.beginText();
+                cs.setNonStrokingColor(new Color(90, 90, 90));
+                cs.setFont(fontReg, 8.5f);
+                cs.newLineAtOffset(margin, 54f);
+                cs.showText("Generated by Signatory Contract Intelligence & Lifecycle Platform  |  Every agreement. Every obligation. Always in control.");
+                cs.newLineAtOffset(0, -13f);
+                cs.showText("Tamper-evident signature evidence is anchored in the workspace SHA-256 hash-chained audit trail.");
+                cs.endText();
+            }
+
+            doc.save(out);
+            return out.toByteArray();
+        } catch (IOException e) {
+            throw new BusinessException("Failed to generate signature completion certificate.");
+        }
+    }
+
+    private String sanitizePdfText(String s) {
+        if (s == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            sb.append((c >= 32 && c <= 126) ? c : ' ');
+        }
+        return sb.toString().trim();
+    }
+
+    private String truncateForPdf(String s, int max) {
+        return s.length() <= max ? s : s.substring(0, max - 3) + "...";
+    }
+
+    public record CertificatePdfPayload(String fileName, byte[] pdfBytes) {}
+
     public record CreateSignatureRequest(
             @NotBlank @Size(max = 150) String signerName,
             @NotBlank @Email @Size(max = 255) String signerEmail,
@@ -339,6 +598,9 @@ public class SignatureService {
             String signatureNote,
             Instant signedAt,
             Instant expiresAt,
+            Instant reminderSentAt,
+            int reminderCount,
+            String documentSha256,
             Instant createdAt
     ) {
         static SignatureItemDto from(SignatureRequestRepository.SignatureProjection p) {
@@ -346,7 +608,8 @@ public class SignatureService {
                     p.getId(), p.getContractId(), p.getContractNumber(), p.getContractTitle(),
                     p.getCounterpartyName(), p.getVersionId(), p.getSignerName(), p.getSignerEmail(),
                     p.getRequestedBy(), p.getRequestedByName(), p.getStatus(), p.getSignedName(),
-                    p.getSignatureNote(), p.getSignedAt(), p.getExpiresAt(), p.getCreatedAt()
+                    p.getSignatureNote(), p.getSignedAt(), p.getExpiresAt(),
+                    p.getReminderSentAt(), p.getReminderCount(), p.getDocumentSha256(), p.getCreatedAt()
             );
         }
     }

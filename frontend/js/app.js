@@ -249,6 +249,10 @@ async function renderWorkspace() {
                 session,
                 initialFilters: appState.contractFilters,
                 onOpenCounterparty: handleOpenCounterparty,
+                onRefreshShell: async () => {
+                    await fetchShellMetadata();
+                    renderWorkspace();
+                },
                 onNavigateToCompare: (leftVersionId, rightVersionId) => {
                     appState.compareVersions = { leftVersionId, rightVersionId };
                     appState.route = 'compare';

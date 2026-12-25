@@ -81,6 +81,7 @@ export async function renderObligationsPage(container, { session, onOpenContract
                                 <th>Priority</th>
                                 <th>Progress</th>
                                 <th>Status</th>
+                                <th>Evidence</th>
                                 <th></th>
                             </tr>
                         </thead>
@@ -105,14 +106,19 @@ export async function renderObligationsPage(container, { session, onOpenContract
                                         </div>
                                     </td>
                                     <td>${statusPill(o.status)}</td>
+                                    <td style="white-space:nowrap;">
+                                        ${o.evidenceFileName ? `<button type="button" class="btn btn-ghost btn-sm ob-ev-dl-btn" data-id="${esc(o.id)}" data-name="${esc(o.evidenceFileName)}" style="color:var(--accent-blue);padding:2px 6px;">${esc(o.evidenceFileName.length > 18 ? o.evidenceFileName.slice(0, 15) + '…' : o.evidenceFileName)}</button>` : '<span class="muted" style="font-size:12px;">—</span>'}
+                                        ${canUpdate ? `<button type="button" class="btn btn-secondary btn-sm ob-ev-up-btn" data-id="${esc(o.id)}" style="margin-left:4px;">${o.evidenceFileName ? 'Replace' : 'Upload'}</button>` : ''}
+                                    </td>
                                     <td style="text-align:right;white-space:nowrap;">
                                         ${canUpdate ? `<button type="button" class="btn btn-secondary btn-sm ob-upd-btn" data-id="${esc(o.id)}" data-status="${esc(o.status)}" data-prog="${o.progressPercent}" data-title="${esc(o.title)}">Update</button>` : ''}
                                     </td>
                                 </tr>
-                            `).join('') : `<tr><td colspan="8"><div class="empty-state"><h3>No obligations found</h3><p>Create contractual obligations from here or inside any contract.</p></div></td></tr>`}
+                            `).join('') : `<tr><td colspan="9"><div class="empty-state"><h3>No obligations found</h3><p>Create contractual obligations from here or inside any contract.</p></div></td></tr>`}
                         </tbody>
                     </table>
                 </div>
+                <input type="file" id="ob-ev-file-input" accept=".pdf,.docx,.png,.jpg,.jpeg,.txt,.md" hidden>
 
                 <div class="table-footer">
                     <span class="tabular">Showing ${page.items.length} of ${page.totalElements}</span>
@@ -148,6 +154,32 @@ export async function renderObligationsPage(container, { session, onOpenContract
         });
         container.querySelectorAll('.ob-ctr-link').forEach(a => a.addEventListener('click', (e) => { e.preventDefault(); onOpenContract(a.dataset.cid); }));
         container.querySelectorAll('.ob-upd-btn').forEach(b => b.addEventListener('click', () => openUpdateModal(b.dataset)));
+        container.querySelectorAll('.ob-ev-dl-btn').forEach(b => b.addEventListener('click', async () => {
+            try {
+                await api.download(`/api/v1/obligations/${b.dataset.id}/evidence/download`, b.dataset.name || 'evidence');
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        }));
+        let activeUploadObId = null;
+        const fileEl = document.getElementById('ob-ev-file-input');
+        container.querySelectorAll('.ob-ev-up-btn').forEach(b => b.addEventListener('click', () => {
+            activeUploadObId = b.dataset.id;
+            if (fileEl) { fileEl.value = ''; fileEl.click(); }
+        }));
+        fileEl?.addEventListener('change', async () => {
+            const file = fileEl.files?.[0];
+            if (!file || !activeUploadObId) return;
+            const fd = new FormData();
+            fd.append('file', file);
+            try {
+                await api.upload(`/api/v1/obligations/${activeUploadObId}/evidence`, fd);
+                showToast('Completion evidence uploaded', 'success');
+                load();
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        });
     };
 
     const openCreateModal = async () => {

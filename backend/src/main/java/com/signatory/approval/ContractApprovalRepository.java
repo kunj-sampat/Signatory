@@ -18,6 +18,9 @@ public interface ContractApprovalRepository extends JpaRepository<ContractApprov
 
     List<ContractApproval> findByCompanyIdAndContractIdOrderBySequenceOrderAscCreatedAtAsc(UUID companyId, UUID contractId);
 
+    @Query("SELECT ca FROM ContractApproval ca WHERE ca.status = 'PENDING' AND ca.escalatedAt IS NULL AND (:companyId IS NULL OR ca.companyId = :companyId)")
+    List<ContractApproval> findPendingUnescalatedForSlaSweep(@Param("companyId") UUID companyId);
+
     long countByCompanyIdAndContractIdAndStatus(UUID companyId, UUID contractId, String status);
 
     @Query(value = """
@@ -35,6 +38,9 @@ public interface ContractApprovalRepository extends JpaRepository<ContractApprov
                    ca.sequence_order AS sequenceOrder,
                    ca.status AS status,
                    ca.due_date AS dueDate,
+                   ca.sla_hours AS slaHours,
+                   ca.escalated_at AS escalatedAt,
+                   ca.escalated_to AS escalatedTo,
                    ca.decision_comment AS decisionComment,
                    ca.decided_at AS decidedAt,
                    ca.created_at AS createdAt
@@ -62,6 +68,9 @@ public interface ContractApprovalRepository extends JpaRepository<ContractApprov
                    ca.sequence_order AS sequenceOrder,
                    ca.status AS status,
                    ca.due_date AS dueDate,
+                   ca.sla_hours AS slaHours,
+                   ca.escalated_at AS escalatedAt,
+                   ca.escalated_to AS escalatedTo,
                    ca.decision_comment AS decisionComment,
                    ca.decided_at AS decidedAt,
                    ca.created_at AS createdAt
@@ -115,6 +124,9 @@ public interface ContractApprovalRepository extends JpaRepository<ContractApprov
         int getSequenceOrder();
         String getStatus();
         LocalDate getDueDate();
+        int getSlaHours();
+        Instant getEscalatedAt();
+        UUID getEscalatedTo();
         String getDecisionComment();
         Instant getDecidedAt();
         Instant getCreatedAt();

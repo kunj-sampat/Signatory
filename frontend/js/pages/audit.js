@@ -42,6 +42,7 @@ export async function renderAuditPage(container) {
                     <p class="page-subtitle">Tamper-evident SHA-256 hash-chained trail of logins, contract updates, approvals, signatures, and downloads.</p>
                 </div>
                 <div class="header-actions">
+                    <button type="button" class="btn btn-secondary" id="aud-export-csv-btn">Export CSV</button>
                     <button type="button" class="btn btn-secondary" id="aud-export-xlsx-btn">Export Excel</button>
                     ${canVerify ? `<button type="button" class="btn btn-secondary" id="aud-verify-btn">Verify chain integrity</button>` : ''}
                 </div>
@@ -111,6 +112,17 @@ export async function renderAuditPage(container) {
         container.querySelectorAll('.filter-pill').forEach(b => b.addEventListener('click', () => { state.entityType = b.dataset.et; state.page = 0; load(); }));
         document.getElementById('aud-search')?.addEventListener('input', debounce((e) => { state.query = e.target.value; state.page = 0; load(); }, 260));
         document.getElementById('aud-verify-btn')?.addEventListener('click', runVerify);
+        document.getElementById('aud-export-csv-btn')?.addEventListener('click', async () => {
+            const p = new URLSearchParams();
+            if (state.entityType) p.set('entityType', state.entityType);
+            if (state.query) p.set('query', state.query);
+            try {
+                await api.download(`/api/v1/audit-logs/export.csv?${p.toString()}`, 'signatory-audit-export.csv');
+                showToast('Audit CSV exported', 'success');
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        });
         document.getElementById('aud-export-xlsx-btn')?.addEventListener('click', async () => {
             const p = new URLSearchParams();
             if (state.entityType) p.set('entityType', state.entityType);

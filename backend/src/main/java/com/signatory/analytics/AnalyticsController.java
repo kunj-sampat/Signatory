@@ -32,6 +32,11 @@ public class AnalyticsController {
         return ApiResponse.ok(analyticsService.getReport());
     }
 
+    @GetMapping("/risk-dashboard")
+    public ApiResponse<AnalyticsService.RiskDashboardDto> getRiskDashboard() {
+        return ApiResponse.ok(analyticsService.getRiskDashboard());
+    }
+
     @GetMapping("/export.json")
     public ResponseEntity<java.util.List<java.util.Map<String, Object>>> exportJson() {
         String filename = "signatory-contracts-export-" + LocalDate.now() + ".json";

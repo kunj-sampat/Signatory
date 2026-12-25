@@ -5,7 +5,23 @@ import { showToast } from '../components/toast.js';
 
 export async function renderApprovalsPage(container, { session, onOpenContract }) {
     const canDecide = ['ADMIN', 'LEGAL_MANAGER', 'APPROVER'].includes(session?.user?.role);
+    const canSweepSla = ['ADMIN', 'LEGAL_MANAGER'].includes(session?.user?.role);
     const state = { status: 'PENDING', mineOnly: session?.user?.role === 'APPROVER', query: '', page: 0, size: 15 };
+
+    const slaPill = (slaStatus, slaHours) => {
+        const st = slaStatus || 'ON_TIME';
+        const map = {
+            ON_TIME: ['pill-green', `${slaHours || 72}h SLA · On time`],
+            AT_RISK: ['pill-amber', `${slaHours || 72}h SLA · At risk`],
+            BREACHED: ['pill-red', 'SLA Breached'],
+            ESCALATED: ['pill-red', 'Escalated'],
+            MET: ['pill-blue', 'SLA Met'],
+            CLOSED_LATE: ['pill-amber', 'Closed late'],
+            CANCELLED: ['pill-gray', 'Cancelled']
+        };
+        const [cls, label] = map[st] || ['pill-gray', st];
+        return `<span class="pill ${cls}">${esc(label)}</span>`;
+    };
 
     const load = async () => {
         const params = new URLSearchParams({
@@ -25,7 +41,10 @@ export async function renderApprovalsPage(container, { session, onOpenContract }
             <div class="page-header">
                 <div>
                     <h1 class="page-title">Approval queue</h1>
-                    <p class="page-subtitle">Review contract sign-offs, record approval decisions, and maintain audit-ready approval history.</p>
+                    <p class="page-subtitle">Review contract sign-offs, monitor SLA deadlines &amp; escalations, and maintain audit-ready approval history.</p>
+                </div>
+                <div class="header-actions">
+                    ${canSweepSla ? `<button type="button" class="btn btn-secondary" id="app-sla-check-btn">Run SLA check</button>` : ''}
                 </div>
             </div>
 
@@ -53,6 +72,7 @@ export async function renderApprovalsPage(container, { session, onOpenContract }
                                 <th>Value</th>
                                 <th>Approver</th>
                                 <th>Due</th>
+                                <th>SLA</th>
                                 <th>Status</th>
                                 <th></th>
                             </tr>
@@ -68,6 +88,7 @@ export async function renderApprovalsPage(container, { session, onOpenContract }
                                     <td class="tabular">${fmtMoney(a.contractValue, a.currency)}</td>
                                     <td><span class="owner-cell"><span class="avatar">${esc(initials(a.approverName))}</span><span>${esc(a.approverName)}</span></span></td>
                                     <td class="tabular text-secondary">${fmtDate(a.dueDate)}</td>
+                                    <td>${slaPill(a.slaStatus, a.slaHours)}</td>
                                     <td>${statusPill(a.status)}</td>
                                     <td style="text-align:right;white-space:nowrap;">
                                         <button type="button" class="btn btn-secondary btn-sm app-open-btn" data-cid="${esc(a.contractId)}">Open</button>
@@ -76,7 +97,7 @@ export async function renderApprovalsPage(container, { session, onOpenContract }
                                         ` : ''}
                                     </td>
                                 </tr>
-                            `).join('') : `<tr><td colspan="7"><div class="empty-state"><h3>No approval items</h3><p>Nothing matches the selected approval filter.</p></div></td></tr>`}
+                            `).join('') : `<tr><td colspan="8"><div class="empty-state"><h3>No approval items</h3><p>Nothing matches the selected approval filter.</p></div></td></tr>`}
                         </tbody>
                     </table>
                 </div>
@@ -98,6 +119,15 @@ export async function renderApprovalsPage(container, { session, onOpenContract }
             load();
         }));
         document.getElementById('app-search')?.addEventListener('input', debounce((e) => { state.query = e.target.value; state.page = 0; load(); }, 260));
+        document.getElementById('app-sla-check-btn')?.addEventListener('click', async () => {
+            try {
+                const res = await api.post('/api/v1/approvals/run-sla-check');
+                showToast(res.message || 'SLA check finished', 'success');
+                load();
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        });
         document.getElementById('app-prev')?.addEventListener('click', () => { state.page = Math.max(0, state.page - 1); load(); });
         document.getElementById('app-next')?.addEventListener('click', () => { state.page += 1; load(); });
         container.querySelectorAll('.app-open-btn').forEach(b => b.addEventListener('click', () => onOpenContract(b.dataset.cid)));

@@ -11,15 +11,18 @@ import com.signatory.contract.ContractRepository;
 import com.signatory.notification.NotificationService;
 import com.signatory.security.SecurityUtils;
 import com.signatory.security.UserPrincipal;
+import com.signatory.storage.FileStorageService;
 import com.signatory.workspace.UserAccountRepository;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
+import org.springframework.core.io.Resource;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -40,6 +43,7 @@ public class ObligationService {
     private final NotificationService notificationService;
     private final AuditLogService auditLogService;
     private final WorkspaceCacheService cacheService;
+    private final FileStorageService storageService;
 
     public ObligationService(
             ObligationRepository obligationRepository,
@@ -47,7 +51,8 @@ public class ObligationService {
             UserAccountRepository userRepository,
             NotificationService notificationService,
             AuditLogService auditLogService,
-            WorkspaceCacheService cacheService
+            WorkspaceCacheService cacheService,
+            FileStorageService storageService
     ) {
         this.obligationRepository = obligationRepository;
         this.contractRepository = contractRepository;
@@ -55,6 +60,7 @@ public class ObligationService {
         this.notificationService = notificationService;
         this.auditLogService = auditLogService;
         this.cacheService = cacheService;
+        this.storageService = storageService;
     }
 
     @Transactional(readOnly = true)
@@ -206,6 +212,55 @@ public class ObligationService {
         return fetchOneDto(companyId, ob.getId());
     }
 
+    /** Attaches proof/completion evidence to an obligation inside the caller's tenant workspace. */
+    @Transactional
+    public ObligationDto uploadEvidence(UUID id, MultipartFile file) {
+        SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER", "APPROVER", "EMPLOYEE");
+        UserPrincipal current = SecurityUtils.currentUser();
+        UUID companyId = current.companyId();
+
+        Obligation ob = obligationRepository.findByIdAndCompanyId(id, companyId)
+                .orElseThrow(() -> new ResourceNotFoundException("Obligation not found."));
+
+        if ("EMPLOYEE".equals(current.role()) && !ob.getAssignedTo().equals(current.userId()) && !ob.getCreatedBy().equals(current.userId())) {
+            throw new ForbiddenException("Employees can only upload evidence for obligations assigned to or created by them.");
+        }
+
+        FileStorageService.StoredFileResult stored = storageService.storeEvidenceDocument(companyId, ob.getId(), file);
+        ob.setEvidenceFileName(stored.fileName());
+        ob.setEvidenceFilePath(stored.storedRelativePath());
+        ob.setEvidenceMimeType(stored.mimeType());
+        ob.setEvidenceFileSizeBytes(stored.fileSizeBytes());
+        ob.setEvidenceSha256(stored.sha256());
+        ob.setEvidenceUploadedBy(current.userId());
+        ob.setEvidenceUploadedAt(Instant.now());
+        obligationRepository.save(ob);
+
+        auditLogService.recordCurrent("OBLIGATION_EVIDENCE_UPLOADED", "OBLIGATION", ob.getId(), ob.getTitle(),
+                Map.of("fileName", stored.fileName(), "sha256", stored.sha256()));
+        cacheService.evictCompany(companyId);
+        return fetchOneDto(companyId, ob.getId());
+    }
+
+    /** Streams uploaded obligation proof/evidence after verifying workspace ownership. */
+    @Transactional(readOnly = true)
+    public EvidenceDownloadPayload downloadEvidence(UUID id) {
+        UUID companyId = SecurityUtils.currentCompanyId();
+        Obligation ob = obligationRepository.findByIdAndCompanyId(id, companyId)
+                .orElseThrow(() -> new ResourceNotFoundException("Obligation not found."));
+        if (ob.getEvidenceFilePath() == null || ob.getEvidenceFilePath().isBlank()) {
+            throw new ResourceNotFoundException("No evidence file uploaded for this obligation.");
+        }
+        Resource resource = storageService.loadAsResource(ob.getEvidenceFilePath());
+        auditLogService.recordCurrent("OBLIGATION_EVIDENCE_DOWNLOADED", "OBLIGATION", ob.getId(), ob.getTitle(),
+                Map.of("fileName", ob.getEvidenceFileName() != null ? ob.getEvidenceFileName() : "evidence"));
+        String mime = ob.getEvidenceMimeType() != null ? ob.getEvidenceMimeType() : "application/octet-stream";
+        String name = ob.getEvidenceFileName() != null ? ob.getEvidenceFileName() : "obligation-evidence";
+        return new EvidenceDownloadPayload(name, mime, resource);
+    }
+
+    public record EvidenceDownloadPayload(String fileName, String mimeType, Resource resource) {}
+
     private ObligationDto fetchOneDto(UUID companyId, UUID id) {
         return obligationRepository.findProjectionById(companyId, id)
                 .map(ObligationDto::from)
@@ -267,6 +322,10 @@ public class ObligationService {
             String priority,
             short progressPercent,
             Instant completedAt,
+            String evidenceFileName,
+            String evidenceMimeType,
+            Long evidenceFileSizeBytes,
+            Instant evidenceUploadedAt,
             Instant updatedAt
     ) {
         static ObligationDto from(ObligationRepository.ObligationProjection p) {
@@ -274,7 +333,9 @@ public class ObligationService {
                     p.getId(), p.getContractId(), p.getContractNumber(), p.getContractTitle(),
                     p.getCounterpartyName(), p.getTitle(), p.getDescription(), p.getObligationType(),
                     p.getAssignedTo(), p.getAssignedToName(), p.getDueDate(), p.getStatus(),
-                    p.getPriority(), p.getProgressPercent(), p.getCompletedAt(), p.getUpdatedAt()
+                    p.getPriority(), p.getProgressPercent(), p.getCompletedAt(),
+                    p.getEvidenceFileName(), p.getEvidenceMimeType(), p.getEvidenceFileSizeBytes(),
+                    p.getEvidenceUploadedAt(), p.getUpdatedAt()
             );
         }
     }

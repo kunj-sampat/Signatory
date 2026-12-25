@@ -18,6 +18,8 @@ public interface ContractRepository extends JpaRepository<Contract, UUID> {
     @Query("SELECT c FROM Contract c WHERE c.id = :id AND c.companyId = :companyId AND c.deletedAt IS NULL")
     Optional<Contract> findByIdAndCompanyId(@Param("id") UUID id, @Param("companyId") UUID companyId);
 
+    List<Contract> findByCompanyIdAndDeletedAtIsNull(UUID companyId);
+
     @Query("SELECT COUNT(c) > 0 FROM Contract c WHERE c.companyId = :companyId AND LOWER(c.contractNumber) = LOWER(:contractNumber) AND c.deletedAt IS NULL")
     boolean existsByCompanyIdAndContractNumberIgnoreCase(@Param("companyId") UUID companyId, @Param("contractNumber") String contractNumber);
 

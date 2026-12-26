@@ -70,17 +70,7 @@ class Round4NextFeaturesTest {
         u.setStatus("ACTIVE");
         userRepository.save(u);
 
-        MvcResult login = mockMvc.perform(post("/api/v1/auth/login")
-                        .header("X-Forwarded-For", ip)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "email", email,
-                                "password", "RoundFour!123"
-                        ))))
-                .andExpect(status().isOk())
-                .andReturn();
-
-        JsonNode data = objectMapper.readTree(login.getResponse().getContentAsString()).get("data");
+        JsonNode data = complete2faLogin(email, "RoundFour!123", ip);
         return new TenantUser(
                 data.get("accessToken").asText(),
                 UUID.fromString(data.get("user").get("id").asText()),
@@ -102,23 +92,34 @@ class Round4NextFeaturesTest {
                         ))))
                 .andExpect(status().isOk());
 
-        MvcResult login = mockMvc.perform(post("/api/v1/auth/login")
-                        .header("X-Forwarded-For", nextIp())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "email", email,
-                                "password", "MemberPass!123"
-                        ))))
-                .andExpect(status().isOk())
-                .andReturn();
-
-        JsonNode data = objectMapper.readTree(login.getResponse().getContentAsString()).get("data");
+        JsonNode data = complete2faLogin(email, "MemberPass!123", nextIp());
         return new TenantUser(
                 data.get("accessToken").asText(),
                 UUID.fromString(data.get("user").get("id").asText()),
                 admin.companyId(),
                 email
         );
+    }
+
+    private JsonNode complete2faLogin(String email, String password, String ip) throws Exception {
+        MvcResult login = mockMvc.perform(post("/api/v1/auth/login")
+                        .header("X-Forwarded-For", ip)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("email", email, "password", password))))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode s1 = objectMapper.readTree(login.getResponse().getContentAsString()).get("data");
+        MvcResult v = mockMvc.perform(post("/api/v1/auth/verify-otp")
+                        .header("X-Forwarded-For", ip)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "pendingToken", s1.get("pendingToken").asText(),
+                                "otp", s1.get("otpPreview").asText(),
+                                "purpose", "LOGIN_2FA"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        return objectMapper.readTree(v.getResponse().getContentAsString()).get("data");
     }
 
     private UUID createSimpleContract(String token, String suffix, String renewalType, LocalDate expiryDate) throws Exception {

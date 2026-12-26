@@ -2,6 +2,8 @@ package com.signatory.config;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.signatory.common.ApiResponse;
+import com.signatory.common.IdempotencyFilter;
+import com.signatory.common.IdempotencyService;
 import com.signatory.security.JwtAuthFilter;
 import com.signatory.security.RateLimitFilter;
 import jakarta.servlet.http.HttpServletResponse;
@@ -31,17 +33,20 @@ public class SecurityConfig {
     private final AppProperties properties;
     private final JwtAuthFilter jwtAuthFilter;
     private final RateLimitFilter rateLimitFilter;
+    private final IdempotencyService idempotencyService;
     private final ObjectMapper objectMapper;
 
     public SecurityConfig(
             AppProperties properties,
             JwtAuthFilter jwtAuthFilter,
             RateLimitFilter rateLimitFilter,
+            IdempotencyService idempotencyService,
             ObjectMapper objectMapper
     ) {
         this.properties = properties;
         this.jwtAuthFilter = jwtAuthFilter;
         this.rateLimitFilter = rateLimitFilter;
+        this.idempotencyService = idempotencyService;
         this.objectMapper = objectMapper;
     }
 
@@ -71,6 +76,7 @@ public class SecurityConfig {
                                 "/api/v1/health",
                                 "/api/v1/auth/register",
                                 "/api/v1/auth/login",
+                                "/api/v1/auth/verify-otp",
                                 "/api/v1/auth/verify-email",
                                 "/api/v1/auth/resend-verification",
                                 "/api/v1/auth/refresh",
@@ -100,7 +106,8 @@ public class SecurityConfig {
                         })
                 )
                 .addFilterBefore(rateLimitFilter, UsernamePasswordAuthenticationFilter.class)
-                .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class);
+                .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class)
+                .addFilterAfter(new IdempotencyFilter(idempotencyService, objectMapper), JwtAuthFilter.class);
 
         return http.build();
     }
@@ -115,8 +122,8 @@ public class SecurityConfig {
         CorsConfiguration config = new CorsConfiguration();
         config.setAllowedOrigins(properties.security().corsAllowedOrigins());
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        config.setAllowedHeaders(List.of("Authorization", "X-API-Key", "X-Request-Id", "Content-Type", "Accept"));
-        config.setExposedHeaders(List.of("Content-Disposition", "X-Request-Id", "X-RateLimit-Limit", "X-RateLimit-Remaining", "Retry-After"));
+        config.setAllowedHeaders(List.of("Authorization", "X-API-Key", "X-Request-Id", "Idempotency-Key", "If-None-Match", "Content-Type", "Accept"));
+        config.setExposedHeaders(List.of("Content-Disposition", "X-Request-Id", "X-RateLimit-Limit", "X-RateLimit-Remaining", "Retry-After", "ETag", "X-Idempotency-Replayed"));
         config.setAllowCredentials(false);
         config.setMaxAge(3600L);
 

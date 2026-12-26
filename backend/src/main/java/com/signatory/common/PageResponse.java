@@ -11,7 +11,8 @@ public record PageResponse<T>(
         long totalElements,
         int totalPages,
         boolean hasNext,
-        boolean hasPrevious
+        boolean hasPrevious,
+        String nextCursor
 ) {
     public static <T> PageResponse<T> from(Page<T> pageData) {
         return new PageResponse<>(
@@ -21,7 +22,30 @@ public record PageResponse<T>(
                 pageData.getTotalElements(),
                 pageData.getTotalPages(),
                 pageData.hasNext(),
-                pageData.hasPrevious()
+                pageData.hasPrevious(),
+                null
+        );
+    }
+
+    public static <T> PageResponse<T> cursor(
+            List<T> items,
+            int page,
+            int size,
+            long totalElements,
+            boolean hasNext,
+            boolean hasPrevious,
+            String nextCursor
+    ) {
+        int totalPages = size > 0 ? (int) Math.ceil((double) totalElements / size) : 0;
+        return new PageResponse<>(
+                items,
+                page,
+                size,
+                totalElements,
+                totalPages,
+                hasNext,
+                hasPrevious,
+                nextCursor
         );
     }
 }

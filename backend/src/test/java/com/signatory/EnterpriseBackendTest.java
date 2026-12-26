@@ -3,6 +3,7 @@ package com.signatory;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.signatory.contract.ContractRepository;
+import com.signatory.security.TenantRlsContext;
 import com.signatory.signature.SignatureRequest;
 import com.signatory.signature.SignatureRequestRepository;
 import com.signatory.workspace.UserAccount;
@@ -78,19 +79,7 @@ class EnterpriseBackendTest {
         u.setStatus("ACTIVE");
         userRepository.save(u);
 
-        MvcResult login = mockMvc.perform(post("/api/v1/auth/login")
-                        .header("X-Forwarded-For", clientIp)
-                        .header("User-Agent", "Mozilla/5.0 Chrome Windows")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "email", email,
-                                "password", "Enterprise!123"
-                        ))))
-                .andExpect(status().isOk())
-                .andExpect(header().exists("X-Request-Id"))
-                .andReturn();
-
-        JsonNode data = objectMapper.readTree(login.getResponse().getContentAsString()).get("data");
+        JsonNode data = complete2faLogin(email, "Enterprise!123", clientIp);
         return new TenantAuth(
                 data.get("accessToken").asText(),
                 data.get("refreshToken").asText(),
@@ -99,6 +88,30 @@ class EnterpriseBackendTest {
                 email,
                 clientIp
         );
+    }
+
+    private JsonNode complete2faLogin(String email, String password, String clientIp) throws Exception {
+        MvcResult login = mockMvc.perform(post("/api/v1/auth/login")
+                        .header("X-Forwarded-For", clientIp)
+                        .header("User-Agent", "Mozilla/5.0 Chrome Windows")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("email", email, "password", password))))
+                .andExpect(status().isOk())
+                .andExpect(header().exists("X-Request-Id"))
+                .andReturn();
+        JsonNode s1 = objectMapper.readTree(login.getResponse().getContentAsString()).get("data");
+        MvcResult step2 = mockMvc.perform(post("/api/v1/auth/verify-otp")
+                        .header("X-Forwarded-For", clientIp)
+                        .header("User-Agent", "Mozilla/5.0 Chrome Windows")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "pendingToken", s1.get("pendingToken").asText(),
+                                "otp", s1.get("otpPreview").asText(),
+                                "purpose", "LOGIN_2FA"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        return objectMapper.readTree(step2.getResponse().getContentAsString()).get("data");
     }
 
     @Test
@@ -239,17 +252,8 @@ class EnterpriseBackendTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.approverId").value(delegateId));
 
-        MvcResult delegateLogin = mockMvc.perform(post("/api/v1/auth/login")
-                        .header("X-Forwarded-For", nextClientIp())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "email", delegateEmail,
-                                "password", "Delegate!123"
-                        ))))
-                .andExpect(status().isOk())
-                .andReturn();
-        String delegateToken = objectMapper.readTree(delegateLogin.getResponse().getContentAsString())
-                .get("data").get("accessToken").asText();
+        JsonNode delAuth = complete2faLogin(delegateEmail, "Delegate!123", nextClientIp());
+        String delegateToken = delAuth.get("accessToken").asText();
 
         mockMvc.perform(post("/api/v1/approvals/" + approvalId + "/decide")
                         .header("Authorization", "Bearer " + delegateToken)
@@ -449,9 +453,11 @@ class EnterpriseBackendTest {
         String sigLink = objectMapper.readTree(sigRes.getResponse().getContentAsString()).get("data").get("signingLinkPreview").asText();
         String sigToken = sigLink.substring(sigLink.indexOf("token=") + 6);
 
-        SignatureRequest sr = signatureRepository.findById(UUID.fromString(sigId)).orElseThrow();
-        sr.setExpiresAt(Instant.now().minus(1, ChronoUnit.HOURS));
-        signatureRepository.save(sr);
+        TenantRlsContext.runInSystemScopeVoid(() -> {
+            SignatureRequest sr = signatureRepository.findById(UUID.fromString(sigId)).orElseThrow();
+            sr.setExpiresAt(Instant.now().minus(1, ChronoUnit.HOURS));
+            signatureRepository.save(sr);
+        });
 
         mockMvc.perform(get("/api/v1/signatures/public/" + sigToken))
                 .andExpect(status().isOk())
@@ -470,7 +476,7 @@ class EnterpriseBackendTest {
                 "email", "nonexistent@signatory-test.com",
                 "password", "WrongPass!1"
         ));
-        for (int i = 0; i < 10; i++) {
+        for (int i = 0; i < 5; i++) {
             mockMvc.perform(post("/api/v1/auth/login")
                             .header("X-Forwarded-For", attackerIp)
                             .contentType(MediaType.APPLICATION_JSON)

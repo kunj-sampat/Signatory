@@ -128,9 +128,10 @@ class ApiClient {
         }
     }
 
-    post(path, body) {
+    post(path, body, { idempotencyKey } = {}) {
         this.invalidateCache();
-        return this.request(path, { method: 'POST', body: body ? JSON.stringify(body) : undefined });
+        const headers = idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {};
+        return this.request(path, { method: 'POST', headers, body: body ? JSON.stringify(body) : undefined });
     }
 
     put(path, body) {
@@ -148,9 +149,10 @@ class ApiClient {
         return this.request(path, { method: 'DELETE' });
     }
 
-    upload(path, formData) {
+    upload(path, formData, { idempotencyKey } = {}) {
         this.invalidateCache();
-        return this.request(path, { method: 'POST', body: formData });
+        const headers = idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {};
+        return this.request(path, { method: 'POST', headers, body: formData });
     }
 
     async fetchBlob(path) {

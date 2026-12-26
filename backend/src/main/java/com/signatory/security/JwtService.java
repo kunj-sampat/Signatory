@@ -35,14 +35,19 @@ public class JwtService {
     }
 
     public String generateAccessToken(UserPrincipal principal) {
-        return generateTokenWithTtl(principal, accessTokenTtlMinutes, null);
+        return generateTokenWithTtl(principal, accessTokenTtlMinutes, null, "ACCESS");
     }
 
     public String generateImpersonationToken(UserPrincipal targetPrincipal, UUID impersonatedByAdminId, int ttlMinutes) {
-        return generateTokenWithTtl(targetPrincipal, Math.max(1, Math.min(ttlMinutes, 15)), impersonatedByAdminId);
+        return generateTokenWithTtl(targetPrincipal, Math.max(1, Math.min(ttlMinutes, 15)), impersonatedByAdminId, "ACCESS");
     }
 
-    private String generateTokenWithTtl(UserPrincipal principal, int ttlMinutes, UUID impersonatedBy) {
+    /** Generates a short-lived 5-minute 2FA pending challenge token (cannot access API resources). */
+    public String generatePending2faToken(UserPrincipal principal) {
+        return generateTokenWithTtl(principal, 5, null, "PENDING_2FA");
+    }
+
+    private String generateTokenWithTtl(UserPrincipal principal, int ttlMinutes, UUID impersonatedBy, String tokenType) {
         Instant now = Instant.now();
         Instant expiry = now.plus(ttlMinutes, ChronoUnit.MINUTES);
         var builder = Jwts.builder()
@@ -51,6 +56,7 @@ public class JwtService {
                 .claim("email", principal.email())
                 .claim("name", principal.fullName())
                 .claim("role", principal.role())
+                .claim("type", tokenType)
                 .issuedAt(Date.from(now))
                 .expiration(Date.from(expiry))
                 .signWith(signingKey);
@@ -66,6 +72,32 @@ public class JwtService {
                 .build()
                 .parseSignedClaims(token)
                 .getPayload();
+
+        String tokenType = claims.get("type", String.class);
+        if ("PENDING_2FA".equals(tokenType)) {
+            throw new io.jsonwebtoken.JwtException("Pending 2FA token cannot be used as an API access token.");
+        }
+
+        return new UserPrincipal(
+                UUID.fromString(claims.getSubject()),
+                UUID.fromString(claims.get("cid", String.class)),
+                claims.get("email", String.class),
+                claims.get("name", String.class),
+                claims.get("role", String.class)
+        );
+    }
+
+    public UserPrincipal parsePending2faToken(String token) {
+        Claims claims = Jwts.parser()
+                .verifyWith(signingKey)
+                .build()
+                .parseSignedClaims(token)
+                .getPayload();
+
+        String tokenType = claims.get("type", String.class);
+        if (!"PENDING_2FA".equals(tokenType)) {
+            throw new io.jsonwebtoken.JwtException("Invalid pending 2FA challenge token.");
+        }
 
         return new UserPrincipal(
                 UUID.fromString(claims.getSubject()),

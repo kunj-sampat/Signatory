@@ -3,10 +3,12 @@ import { esc, fmtDateTime, debounce } from '../utils.js';
 import { showToast } from '../components/toast.js';
 
 export async function renderAuditPage(container) {
-    const state = { entityType: '', query: '', page: 0, size: 20, verifyResult: null };
+    const state = { entityType: '', query: '', cursorStack: [null], cursorIdx: 0, size: 20, verifyResult: null };
 
     const load = async () => {
-        const params = new URLSearchParams({ page: String(state.page), size: String(state.size) });
+        const currentCursor = state.cursorStack[state.cursorIdx] || null;
+        const params = new URLSearchParams({ page: String(state.cursorIdx), size: String(state.size) });
+        if (currentCursor) params.set('cursor', currentCursor);
         if (state.entityType) params.set('entityType', state.entityType);
         if (state.query) params.set('query', state.query);
         const res = await api.get(`/api/v1/audit-logs?${params.toString()}`);
@@ -109,8 +111,8 @@ export async function renderAuditPage(container) {
             </section>
         `;
 
-        container.querySelectorAll('.filter-pill').forEach(b => b.addEventListener('click', () => { state.entityType = b.dataset.et; state.page = 0; load(); }));
-        document.getElementById('aud-search')?.addEventListener('input', debounce((e) => { state.query = e.target.value; state.page = 0; load(); }, 260));
+        container.querySelectorAll('.filter-pill').forEach(b => b.addEventListener('click', () => { state.entityType = b.dataset.et; state.cursorStack = [null]; state.cursorIdx = 0; load(); }));
+        document.getElementById('aud-search')?.addEventListener('input', debounce((e) => { state.query = e.target.value; state.cursorStack = [null]; state.cursorIdx = 0; load(); }, 260));
         document.getElementById('aud-verify-btn')?.addEventListener('click', runVerify);
         document.getElementById('aud-export-csv-btn')?.addEventListener('click', async () => {
             const p = new URLSearchParams();
@@ -134,8 +136,16 @@ export async function renderAuditPage(container) {
                 showToast(err.message, 'error');
             }
         });
-        document.getElementById('aud-prev')?.addEventListener('click', () => { state.page = Math.max(0, state.page - 1); load(); });
-        document.getElementById('aud-next')?.addEventListener('click', () => { state.page += 1; load(); });
+        document.getElementById('aud-prev')?.addEventListener('click', () => {
+            if (state.cursorIdx > 0) { state.cursorIdx -= 1; load(); }
+        });
+        document.getElementById('aud-next')?.addEventListener('click', () => {
+            if (page.nextCursor) {
+                state.cursorIdx += 1;
+                state.cursorStack[state.cursorIdx] = page.nextCursor;
+                load();
+            }
+        });
     };
 
     await load();

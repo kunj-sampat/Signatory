@@ -17,6 +17,7 @@ import com.signatory.notification.NotificationService;
 import com.signatory.obligation.Obligation;
 import com.signatory.obligation.ObligationRepository;
 import com.signatory.security.JwtService;
+import com.signatory.security.SystemRlsScope;
 import com.signatory.signature.SignatureRequest;
 import com.signatory.signature.SignatureRequestRepository;
 import com.signatory.storage.FileStorageService;
@@ -109,6 +110,7 @@ public class DemoDataSeeder implements ApplicationRunner {
     }
 
     @Override
+    @SystemRlsScope
     @Transactional
     public void run(ApplicationArguments args) {
         if (!properties.demo().seedEnabled()) {

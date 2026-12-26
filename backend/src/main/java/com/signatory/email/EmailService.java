@@ -39,6 +39,40 @@ public class EmailService {
     }
 
     @Async("emailTaskExecutor")
+    public void sendRegistrationVerificationWithOtp(String toEmail, String fullName, String companyName, String rawToken, String rawOtp, int otpTtlMinutes) {
+        String verifyUrl = properties.frontendBaseUrl() + "/verify-email.html?token=" + rawToken;
+        String subject = "Verify your Signatory account (Code: " + rawOtp + ")";
+        String body = """
+                <p>Hello %s,</p>
+                <p>Welcome to <strong>Signatory</strong> (%s workspace). Enter the 6-digit verification code below or click the verification button to activate your account:</p>
+                <div style="margin:20px 0;padding:16px;background:#f5f5f3;border:1px solid #e2e2df;border-radius:8px;text-align:center;">
+                  <span style="font-family:ui-monospace,monospace;font-size:28px;font-weight:700;letter-spacing:6px;color:#171717;">%s</span>
+                  <div style="font-size:12px;color:#666;margin-top:6px;">Code expires in %d minutes</div>
+                </div>
+                <p style="margin:20px 0;">
+                  <a href="%s" style="background:#171717;color:#ffffff;padding:11px 20px;border-radius:6px;text-decoration:none;font-weight:600;">Verify email address</a>
+                </p>
+                """.formatted(escape(fullName), escape(companyName), escape(rawOtp), otpTtlMinutes, verifyUrl);
+
+        deliver(toEmail, subject, wrapTemplate("Verify your email", body), verifyUrl + " | OTP=" + rawOtp);
+    }
+
+    @Async("emailTaskExecutor")
+    public void sendOtpEmail(String toEmail, String fullName, String rawOtp, String purposeLabel, int otpTtlMinutes) {
+        String subject = "Your Signatory security code: " + rawOtp;
+        String body = """
+                <p>Hello %s,</p>
+                <p>Use the single-use verification code below for <strong>%s</strong>:</p>
+                <div style="margin:20px 0;padding:16px;background:#f5f5f3;border:1px solid #e2e2df;border-radius:8px;text-align:center;">
+                  <span style="font-family:ui-monospace,monospace;font-size:28px;font-weight:700;letter-spacing:6px;color:#171717;">%s</span>
+                  <div style="font-size:12px;color:#666;margin-top:6px;">Valid for %d minutes. Never share this code with anyone.</div>
+                </div>
+                """.formatted(escape(fullName), escape(purposeLabel), escape(rawOtp), otpTtlMinutes);
+
+        deliver(toEmail, subject, wrapTemplate("Two-Factor Verification", body), "OTP=" + rawOtp);
+    }
+
+    @Async("emailTaskExecutor")
     public void sendRegistrationVerification(String toEmail, String fullName, String companyName, String rawToken) {
         String verifyUrl = properties.frontendBaseUrl() + "/verify-email.html?token=" + rawToken;
         String subject = "Verify your Signatory account";

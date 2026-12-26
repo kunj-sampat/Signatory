@@ -13,6 +13,7 @@ import com.signatory.integration.AutomationWebhookService;
 import com.signatory.notification.NotificationService;
 import com.signatory.obligation.ObligationRepository;
 import com.signatory.security.SecurityUtils;
+import com.signatory.security.SystemRlsScope;
 import com.signatory.workspace.UserAccount;
 import com.signatory.workspace.UserAccountRepository;
 import jakarta.persistence.EntityManager;
@@ -231,6 +232,7 @@ public class RenewalService {
     }
 
     @Scheduled(cron = "${app.renewal.reminder-cron:0 0 8 * * *}")
+    @SystemRlsScope
     @Transactional
     public void processDailyLifecycleAndReminders() {
         LocalDate today = LocalDate.now();

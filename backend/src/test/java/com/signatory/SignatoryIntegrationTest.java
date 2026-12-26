@@ -69,18 +69,8 @@ class SignatoryIntegrationTest {
         // Activate email verification for test user
         activateUserForTest(adminEmailA);
 
-        // Login Company A
-        MvcResult loginResA = mockMvc.perform(post("/api/v1/auth/login")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "email", adminEmailA,
-                                "password", "StrongPass123!"
-                        ))))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.accessToken").isNotEmpty())
-                .andReturn();
-
-        JsonNode authA = objectMapper.readTree(loginResA.getResponse().getContentAsString()).get("data");
+        // Login Company A via 2FA
+        JsonNode authA = complete2faLogin(adminEmailA, "StrongPass123!");
         String tokenA = authA.get("accessToken").asText();
         String refreshA = authA.get("refreshToken").asText();
 
@@ -96,15 +86,8 @@ class SignatoryIntegrationTest {
                 .andExpect(status().isCreated());
         activateUserForTest(adminEmailB);
 
-        MvcResult loginResB = mockMvc.perform(post("/api/v1/auth/login")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "email", adminEmailB,
-                                "password", "StrongPass123!"
-                        ))))
-                .andExpect(status().isOk())
-                .andReturn();
-        String tokenB = objectMapper.readTree(loginResB.getResponse().getContentAsString()).get("data").get("accessToken").asText();
+        JsonNode authB = complete2faLogin(adminEmailB, "StrongPass123!");
+        String tokenB = authB.get("accessToken").asText();
 
         // 2. Create Counterparty in Company A
         MvcResult cpRes = mockMvc.perform(post("/api/v1/counterparties")
@@ -221,15 +204,8 @@ class SignatoryIntegrationTest {
                         ))))
                 .andExpect(status().isOk());
 
-        MvcResult viewerLogin = mockMvc.perform(post("/api/v1/auth/login")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "email", "viewer." + suffix + "@acme-test.com",
-                                "password", "ViewerPass123!"
-                        ))))
-                .andExpect(status().isOk())
-                .andReturn();
-        String viewerToken = objectMapper.readTree(viewerLogin.getResponse().getContentAsString()).get("data").get("accessToken").asText();
+        JsonNode viewerAuth = complete2faLogin("viewer." + suffix + "@acme-test.com", "ViewerPass123!");
+        String viewerToken = viewerAuth.get("accessToken").asText();
 
         mockMvc.perform(post("/api/v1/counterparties")
                         .header("Authorization", "Bearer " + viewerToken)
@@ -460,5 +436,26 @@ class SignatoryIntegrationTest {
         user.setEmailVerifiedAt(Instant.now());
         user.setStatus("ACTIVE");
         userRepository.save(user);
+    }
+
+    private JsonNode complete2faLogin(String email, String password) throws Exception {
+        MvcResult step1 = mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("email", email, "password", password))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.requires2fa").value(true))
+                .andReturn();
+        JsonNode s1 = objectMapper.readTree(step1.getResponse().getContentAsString()).get("data");
+        MvcResult step2 = mockMvc.perform(post("/api/v1/auth/verify-otp")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "pendingToken", s1.get("pendingToken").asText(),
+                                "otp", s1.get("otpPreview").asText(),
+                                "purpose", "LOGIN_2FA"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.accessToken").isNotEmpty())
+                .andReturn();
+        return objectMapper.readTree(step2.getResponse().getContentAsString()).get("data");
     }
 }

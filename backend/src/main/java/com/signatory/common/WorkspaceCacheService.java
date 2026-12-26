@@ -1,52 +1,72 @@
 package com.signatory.common;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import org.springframework.cache.CacheManager;
+import org.springframework.cache.caffeine.CaffeineCache;
 import org.springframework.stereotype.Service;
 
-import java.time.Instant;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 /**
- * Lightweight, tenant-isolated in-memory TTL cache to eliminate redundant remote DB round-trips
- * for expensive aggregations (Dashboard, Analytics) and directory dropdowns.
- * Automatically evicted per-company whenever workspace data is mutated.
+ * Tenant-isolated cache coordinator backed by Spring Cache + Caffeine.
+ * Keeps legacy manual getOrCompute call sites and @Cacheable annotations unified under one
+ * Caffeine CacheManager so evictCompany() invalidates all cached entries cleanly.
  */
 @Service
 public class WorkspaceCacheService {
 
-    private static final int MAX_ENTRIES = 5_000;
+    private final CacheManager cacheManager;
 
-    private final ConcurrentHashMap<String, CacheEntry> store = new ConcurrentHashMap<>();
+    public WorkspaceCacheService(CacheManager cacheManager) {
+        this.cacheManager = cacheManager;
+    }
 
     @SuppressWarnings("unchecked")
     public <T> T getOrCompute(UUID companyId, String namespace, long ttlMillis, Supplier<T> loader) {
+        org.springframework.cache.Cache cache = cacheManager.getCache(resolveCacheName(namespace));
+        if (cache == null) {
+            return loader.get();
+        }
         String key = companyId + ":" + namespace;
-        long now = System.currentTimeMillis();
-
-        CacheEntry existing = store.get(key);
-        if (existing != null && existing.expiresAtMs > now) {
-            return (T) existing.value;
+        org.springframework.cache.Cache.ValueWrapper wrapper = cache.get(key);
+        if (wrapper != null) {
+            return (T) wrapper.get();
         }
-
         T fresh = loader.get();
-        if (store.size() > MAX_ENTRIES) {
-            store.entrySet().removeIf(e -> e.getValue().expiresAtMs <= now);
-        }
-        store.put(key, new CacheEntry(fresh, now + ttlMillis));
+        cache.put(key, fresh);
         return fresh;
     }
 
     public void evictCompany(UUID companyId) {
         if (companyId == null) return;
-        String prefix = companyId + ":";
-        store.keySet().removeIf(k -> k.startsWith(prefix));
+        String prefix = companyId.toString();
+        for (String name : cacheManager.getCacheNames()) {
+            org.springframework.cache.Cache cache = cacheManager.getCache(name);
+            if (cache instanceof CaffeineCache caffeineCache) {
+                Cache<Object, Object> nativeCache = caffeineCache.getNativeCache();
+                nativeCache.asMap().keySet().removeIf(k -> k != null && k.toString().startsWith(prefix));
+            } else if (cache != null) {
+                cache.clear();
+            }
+        }
     }
 
     public void evictNamespace(UUID companyId, String namespace) {
         if (companyId == null) return;
-        store.remove(companyId + ":" + namespace);
+        org.springframework.cache.Cache cache = cacheManager.getCache(resolveCacheName(namespace));
+        if (cache != null) {
+            cache.evict(companyId + ":" + namespace);
+        }
     }
 
-    private record CacheEntry(Object value, long expiresAtMs) {}
+    private String resolveCacheName(String namespace) {
+        return switch (namespace) {
+            case "dashboard" -> "dashboardSummary";
+            case "analytics" -> "analyticsReports";
+            case "risk_dashboard" -> "riskDashboard";
+            case "contract_detail" -> "contractDetails";
+            default -> "workspaceDirectory";
+        };
+    }
 }

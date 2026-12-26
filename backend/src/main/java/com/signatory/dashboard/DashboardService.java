@@ -4,6 +4,7 @@ import com.signatory.common.WorkspaceCacheService;
 import com.signatory.security.SecurityUtils;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -30,9 +31,12 @@ public class DashboardService {
     }
 
     @Transactional(readOnly = true)
+    @Cacheable(
+            cacheNames = "dashboardSummary",
+            key = "T(com.signatory.security.SecurityUtils).currentCompanyId().toString() + ':dashboard'"
+    )
     public DashboardResponse getDashboard() {
-        UUID companyId = SecurityUtils.currentCompanyId();
-        return cacheService.getOrCompute(companyId, "dashboard", CACHE_TTL_MS, () -> computeDashboard(companyId));
+        return computeDashboard(SecurityUtils.currentCompanyId());
     }
 
     @SuppressWarnings("unchecked")

@@ -80,7 +80,10 @@ public class RateLimitFilter extends OncePerRequestFilter {
             return 0;
         }
         if ("/api/v1/auth/login".equals(path) && "POST".equalsIgnoreCase(method)) {
-            return 10;
+            return 30;
+        }
+        if ("/api/v1/auth/verify-otp".equals(path) && "POST".equalsIgnoreCase(method)) {
+            return 30;
         }
         if ("/api/v1/auth/register".equals(path) && "POST".equalsIgnoreCase(method)) {
             return 6;

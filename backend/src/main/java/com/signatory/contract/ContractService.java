@@ -2,6 +2,7 @@ package com.signatory.contract;
 
 import com.signatory.audit.AuditLogService;
 import com.signatory.common.BusinessException;
+import com.signatory.common.CursorUtils;
 import com.signatory.common.ForbiddenException;
 import com.signatory.common.PageResponse;
 import com.signatory.common.ResourceNotFoundException;
@@ -21,6 +22,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.core.io.Resource;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -118,24 +120,64 @@ public class ContractService {
             int page,
             int size
     ) {
+        return list(status, contractType, counterpartyId, ownerId, includeArchived, missingData, tag, query, sortBy, sortDir, null, page, size);
+    }
+
+    @Transactional(readOnly = true)
+    public ContractListBundle list(
+            String status,
+            String contractType,
+            UUID counterpartyId,
+            UUID ownerId,
+            boolean includeArchived,
+            boolean missingData,
+            String tag,
+            String query,
+            String sortBy,
+            String sortDir,
+            String cursor,
+            int page,
+            int size
+    ) {
         UUID companyId = SecurityUtils.currentCompanyId();
         int safeSize = Math.min(Math.max(size, 1), 100);
-        String sortColumn = SORT_COLUMN_MAP.getOrDefault(sortBy, "updated_at");
-        Sort.Direction direction = "asc".equalsIgnoreCase(sortDir) ? Sort.Direction.ASC : Sort.Direction.DESC;
+        String st = blankToNull(status);
+        String ct = blankToNull(contractType);
+        String tg = blankToNull(tag);
+        String q = blankToNull(query);
+        boolean incArch = includeArchived || "ARCHIVED".equals(st);
 
-        var pageable = PageRequest.of(Math.max(page, 0), safeSize, Sort.by(direction, sortColumn));
-        var pageData = contractRepository.searchContracts(
-                companyId,
-                includeArchived || "ARCHIVED".equals(status),
-                blankToNull(status),
-                blankToNull(contractType),
-                counterpartyId,
-                ownerId,
-                missingData,
-                blankToNull(tag),
-                blankToNull(query),
-                pageable
-        ).map(ContractSummaryDto::from);
+        PageResponse<ContractSummaryDto> pageResponse;
+        boolean useCursorMode = (cursor != null && !cursor.isBlank())
+                || (page == 0 && "updatedAt".equals(sortBy) && "desc".equalsIgnoreCase(sortDir));
+
+        if (useCursorMode) {
+            CursorUtils.CursorPoint cp = CursorUtils.decode(cursor);
+            List<ContractSummaryDto> fetched = contractRepository.searchContractsCursor(
+                    companyId, incArch, st, ct, counterpartyId, ownerId, missingData, tg, q,
+                    cp != null ? cp.timestamp() : null,
+                    cp != null ? cp.id() : null,
+                    safeSize + 1
+            ).stream().map(ContractSummaryDto::from).toList();
+
+            boolean hasNext = fetched.size() > safeSize;
+            List<ContractSummaryDto> trimmed = hasNext ? fetched.subList(0, safeSize) : fetched;
+            String nextCursor = hasNext && !trimmed.isEmpty()
+                    ? CursorUtils.encode(trimmed.get(trimmed.size() - 1).updatedAt(), trimmed.get(trimmed.size() - 1).id())
+                    : null;
+            long totalElements = contractRepository.countFilteredContracts(
+                    companyId, incArch, st, ct, counterpartyId, ownerId, missingData, tg, q
+            );
+            pageResponse = PageResponse.cursor(trimmed, page, safeSize, totalElements, hasNext, cp != null, nextCursor);
+        } else {
+            String sortColumn = SORT_COLUMN_MAP.getOrDefault(sortBy, "updated_at");
+            Sort.Direction direction = "asc".equalsIgnoreCase(sortDir) ? Sort.Direction.ASC : Sort.Direction.DESC;
+            var pageable = PageRequest.of(Math.max(page, 0), safeSize, Sort.by(direction, sortColumn));
+            var pageData = contractRepository.searchContracts(
+                    companyId, incArch, st, ct, counterpartyId, ownerId, missingData, tg, q, pageable
+            ).map(ContractSummaryDto::from);
+            pageResponse = PageResponse.from(pageData);
+        }
 
         var stats = contractRepository.getRegisterStats(companyId);
         return new ContractListBundle(
@@ -150,11 +192,15 @@ public class ContractService {
                         stats.getMissingDataCount(),
                         stats.getLivePortfolioValue()
                 ),
-                PageResponse.from(pageData)
+                pageResponse
         );
     }
 
     @Transactional(readOnly = true)
+    @Cacheable(
+            cacheNames = "contractDetails",
+            key = "T(com.signatory.security.SecurityUtils).currentCompanyId().toString() + ':contract:' + #id.toString()"
+    )
     public ContractDetailDto get(UUID id) {
         UUID companyId = SecurityUtils.currentCompanyId();
         Contract c = contractRepository.findByIdAndCompanyId(id, companyId)

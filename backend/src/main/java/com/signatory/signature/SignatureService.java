@@ -18,6 +18,7 @@ import com.signatory.integration.AutomationWebhookService;
 import com.signatory.notification.NotificationService;
 import com.signatory.security.JwtService;
 import com.signatory.security.SecurityUtils;
+import com.signatory.security.SystemRlsScope;
 import com.signatory.security.UserPrincipal;
 import com.signatory.workspace.Company;
 import com.signatory.workspace.CompanyRepository;
@@ -288,6 +289,7 @@ public class SignatureService {
                 sr.getSignerEmail(), Map.of("signatureRequestId", sr.getId().toString()));
     }
 
+    @SystemRlsScope
     @Transactional(readOnly = true)
     public PublicSignatureDetailDto getPublicByToken(String rawToken) {
         SignatureRequest sr = findValidToken(rawToken);
@@ -331,6 +333,7 @@ public class SignatureService {
         );
     }
 
+    @SystemRlsScope
     @Transactional
     public void signByToken(String rawToken, PublicSignAction req, String clientIp) {
         SignatureRequest sr = findValidToken(rawToken);
@@ -387,6 +390,7 @@ public class SignatureService {
         ));
     }
 
+    @SystemRlsScope
     @Transactional
     public void declineByToken(String rawToken, PublicDeclineAction req, String clientIp) {
         SignatureRequest sr = findValidToken(rawToken);

@@ -47,8 +47,15 @@ public class AuthController {
     }
 
     @PostMapping("/login")
-    public ApiResponse<AuthService.AuthResponse> login(@Valid @RequestBody AuthService.LoginRequest request) {
-        return ApiResponse.ok("Signed in successfully.", authService.login(request));
+    public ApiResponse<AuthService.LoginChallengeResponse> login(@Valid @RequestBody AuthService.LoginRequest request) {
+        return ApiResponse.ok("Verification code sent to your email.", authService.login(request));
+    }
+
+    @PostMapping("/verify-otp")
+    public ApiResponse<AuthService.AuthResponse> verifyOtp(@Valid @RequestBody AuthService.VerifyOtpRequest request) {
+        AuthService.AuthResponse auth = authService.verifyOtp(request);
+        String msg = auth.accessToken() != null ? "Signed in successfully." : "Email verified successfully. You can now sign in.";
+        return ApiResponse.ok(msg, auth);
     }
 
     @PostMapping("/refresh")

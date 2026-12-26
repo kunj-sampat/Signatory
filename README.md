@@ -6,8 +6,9 @@ Signatory is a multi-tenant Contract Lifecycle Management (CLM) SaaS built with 
 
 ## Core Capabilities
 
-- **Authentication & Security:** Workspace registration, email verification, short-lived JWT access tokens + rotating refresh tokens with reuse/theft detection, device/session listing & revocation, forgot/reset password, complexity policy enforcement, account lockout, sliding-window rate limiting, scoped `X-API-Key` authentication, AES-256-GCM secret encryption at rest, `X-Request-Id` correlation tracing, and CSP / HSTS / security headers.
-- **Company Workspaces & RBAC:** Tenant-isolated workspaces (`company_id` enforced on every query), 5 roles (`ADMIN`, `LEGAL_MANAGER`, `APPROVER`, `EMPLOYEE`, `VIEWER`), role-tailored Today home screens, email-based team invitations, governance retention & feature flags, guarded admin impersonation (`IMPERSONATION_ENABLED=false` default), and saved sidebar views (including 1-click saving from Contracts filters).
+- **Authentication & Security:** Workspace registration with single-use Email OTP & link verification, **2FA Login via single-use SHA-256 hashed 6-digit Email OTP** (`5m` TTL, short-lived `PENDING_2FA` challenge token), rotating refresh tokens with reuse/theft detection, device/session listing & revocation, forgot/reset password, complexity policy enforcement, **5-attempt/15-min rolling-window IP + email brute-force rate limiting** (`HTTP 429` + `Retry-After`), scoped `X-API-Key` authentication, AES-256-GCM secret encryption at rest, `X-Request-Id` correlation tracing, and CSP / HSTS / security headers.
+- **Company Workspaces & RBAC:** Tenant isolation enforced BOTH at the API layer (`company_id`) **and directly inside PostgreSQL via Row-Level Security (`RLS`) policies** bound to a non-bypass runtime role (`signatory_app`), 5 roles (`ADMIN`, `LEGAL_MANAGER`, `APPROVER`, `EMPLOYEE`, `VIEWER`), role-tailored Today home screens, email-based team invitations, governance retention & feature flags, guarded admin impersonation (`IMPERSONATION_ENABLED=false` default), and saved sidebar views.
+- **Reliability, Caching & Scale:** HTTP **`Idempotency-Key` request deduplication** on mutating `POST` endpoints (concurrency-safe, payload hash checked), **Spring Cache + Caffeine** caching with automatic tenant eviction on dashboard, analytics, risk dashboard, and contract details, **HTTP `ETag` (`304 Not Modified`)** response revalidation via `ShallowEtagHeaderFilter`, and **keyset cursor pagination (`nextCursor`)** backed by composite covering B-Tree indexes on `contracts` and `audit_logs` (replacing deep `OFFSET` scans).
 - **Contract Register, Templates, Clause Library & Bulk Import:** Create, edit (optimistic `@Version` locking), soft-delete (`DELETE`), terminate, archive/restore, tag & type filters, **bulk CSV & Excel (`.xlsx`) import wizard** (downloadable sample templates, interactive column mapping, row-level validation, partial-success import), full-text GIN search across metadata **and** extracted PDF/DOCX/TXT/MD text, malware/magic-byte upload guard, **versioned Contract Templates** (save any contract as template, duplicate, archive, 1-click instantiate with variables), **approved Clause Library** (category/risk search, usage counter, Admin/Legal approval provenance, 1-click insert), and threaded comments with `@mention` notifications.
 - **Counterparty 360° Workspace:** Dedicated counterparty intelligence page showing multi-currency contract totals, linked contracts, open obligations, expiring soon agreements, computed risk indicators (overdue obligations, pending signatures, missing renewal plans), and activity/history timeline.
 - **Contract Comparison:** Side-by-side line diff and metadata comparison between contract versions or across two agreements.
@@ -18,7 +19,7 @@ Signatory is a multi-tenant Contract Lifecycle Management (CLM) SaaS built with 
 
 ## Project Structure
 
-- `backend/` — Java 21 + Spring Boot 3.4 REST API, Flyway migrations (`V1`–`V7`), JPA + PostgreSQL, OpenAPI (`/swagger-ui.html`).
+- `backend/` — Java 21 + Spring Boot 3.4 REST API, Flyway migrations (`V1`–`V8`), JPA + PostgreSQL, OpenAPI (`/swagger-ui.html`).
 - `frontend/` — Standalone HTML5, modular CSS, and ES Modules SPA served by `frontend/server.js` (with gzip compression, `no-cache` ETag revalidation, CSP headers, and `/api/*` reverse proxy).
 
 ## Demo Workspace Credentials
@@ -97,7 +98,7 @@ N8N_WEBHOOK_URL=https://your-n8n-host/webhook/signatory
 3. Verify `/actuator/health` returns `{"status":"UP"}` and browse `http://localhost:3000`.
 
 ### Option B: Neon PostgreSQL + Render / Railway (Backend) + Render / Railway / Vercel (Frontend)
-1. **Database (Neon):** Create a Neon project, copy the pooled connection string (`jdbc:postgresql://<host>/neondb?sslmode=require&prepareThreshold=0`). Flyway runs migrations `V1`–`V7` automatically on startup.
+1. **Database (Neon):** Create a Neon project, copy the pooled connection string (`jdbc:postgresql://<host>/neondb?sslmode=require&prepareThreshold=0`). Flyway runs migrations `V1`–`V8` automatically on startup.
 2. **Backend (Render or Railway Web Service):**
    - Root Directory: `backend` (uses `backend/Dockerfile`, exposes port `8080`, healthcheck `/actuator/health`).
    - Required Env Vars: `SPRING_PROFILES_ACTIVE=prod`, `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JWT_SECRET` (64+ chars), `DEMO_SEED_ENABLED=false`, `CORS_ALLOWED_ORIGINS=https://your-frontend-domain`, `FRONTEND_BASE_URL=https://your-frontend-domain`, plus optional R2/SMTP/Ollama/n8n variables.

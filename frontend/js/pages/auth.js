@@ -3,6 +3,7 @@ import { esc } from '../utils.js';
 import { showToast } from '../components/toast.js';
 
 let cachedDemoEnabled = null;
+let pendingVerifyState = { email: '', otpPreview: '' };
 
 async function isDemoEnabled() {
     if (cachedDemoEnabled !== null) return cachedDemoEnabled;
@@ -32,16 +33,32 @@ export async function renderAuthPage(root, { mode = 'login', token = '', onSucce
 
     if (mode === 'verify-pending') {
         bodyHtml = `
-            <div class="pill pill-blue" style="margin-bottom:12px;">Email verification required</div>
-            <h1 class="auth-title">Check your inbox</h1>
-            <p class="auth-subtitle">We sent a verification link to your email address. Verify your account before signing in.</p>
-            <form id="resend-form" class="form-grid" style="margin-top:16px;">
+            <div class="pill pill-blue" style="margin-bottom:12px;">Email OTP verification</div>
+            <h1 class="auth-title">Verify your email</h1>
+            <p class="auth-subtitle">Enter the 6-digit single-use OTP sent to your email address (valid for 5 minutes) or click the link in your inbox.</p>
+            ${pendingVerifyState.otpPreview ? `
+                <div class="info-banner" style="margin-bottom:14px;">
+                    <strong>Local Dev (SMTP off):</strong> Verification OTP is <code style="font-size:14px;font-weight:700;">${esc(pendingVerifyState.otpPreview)}</code>
+                </div>
+            ` : ''}
+            <div id="auth-error" class="info-banner" style="display:none;background:var(--accent-red-soft);border-color:#fecaca;color:#991b1b;margin-bottom:14px;"></div>
+            <form id="register-otp-form" class="form-grid" style="margin-top:12px;">
                 <div class="form-field full">
                     <label class="form-label">Work email</label>
-                    <input type="email" name="email" class="input" required placeholder="you@company.com">
+                    <input type="email" name="email" class="input" required value="${esc(pendingVerifyState.email)}" placeholder="you@company.com">
                 </div>
                 <div class="form-field full">
-                    <button type="submit" class="btn btn-secondary btn-block">Resend verification email</button>
+                    <label class="form-label">6-digit Email OTP</label>
+                    <input type="text" name="otp" class="input" required maxlength="6" pattern="[0-9]{6}" inputmode="numeric" placeholder="123456">
+                </div>
+                <div class="form-field full">
+                    <button type="submit" class="btn btn-primary btn-block" id="auth-submit-btn">Verify email OTP</button>
+                </div>
+            </form>
+            <form id="resend-form" class="form-grid" style="margin-top:12px;">
+                <input type="hidden" name="email" id="resend-email-hidden" value="${esc(pendingVerifyState.email)}">
+                <div class="form-field full">
+                    <button type="submit" class="btn btn-secondary btn-block">Resend verification code</button>
                 </div>
             </form>
             <div style="margin-top:16px;text-align:center;font-size:13px;">
@@ -265,20 +282,74 @@ export async function renderAuthPage(root, { mode = 'login', token = '', onSucce
         const btn = document.getElementById('auth-submit-btn');
         errBox.style.display = 'none';
         btn.disabled = true;
-        btn.textContent = 'Signing in...';
+        btn.textContent = 'Checking credentials...';
         try {
             const fd = new FormData(e.target);
             const res = await api.post('/api/v1/auth/login', {
                 email: fd.get('email'),
                 password: fd.get('password')
             });
-            api.setSession(res.data);
-            showToast('Signed in', 'success');
-            onSuccess();
+            const data = res.data;
+            if (data?.accessToken) {
+                api.setSession(data);
+                showToast('Signed in', 'success');
+                onSuccess();
+                return;
+            }
+            const card = root.querySelector('.auth-card');
+            card.innerHTML = `
+                ${headerHtml}
+                <div class="pill pill-blue" style="margin-bottom:12px;">Two-Factor Authentication</div>
+                <h1 class="auth-title">Enter 6-digit security code</h1>
+                <p class="auth-subtitle">We emailed a single-use 6-digit OTP to <strong>${esc(data.email)}</strong> (expires in 5 minutes).</p>
+                ${data.otpPreview ? `
+                    <div class="info-banner" style="margin-bottom:14px;">
+                        <strong>Local Dev (SMTP off):</strong> Your OTP is <code id="dev-otp-code" style="font-size:14px;font-weight:700;">${esc(data.otpPreview)}</code>
+                    </div>
+                ` : ''}
+                <div id="auth-error" class="info-banner" style="display:none;background:var(--accent-red-soft);border-color:#fecaca;color:#991b1b;margin-bottom:14px;"></div>
+                <form id="login-otp-form" class="form-grid">
+                    <div class="form-field full">
+                        <label class="form-label">Verification code</label>
+                        <input type="text" name="otp" class="input" required maxlength="6" pattern="[0-9]{6}" inputmode="numeric" autofocus placeholder="123456">
+                    </div>
+                    <div class="form-field full" style="margin-top:4px;">
+                        <button type="submit" class="btn btn-primary btn-block" id="otp-verify-btn">Verify &amp; sign in</button>
+                    </div>
+                </form>
+                <div style="margin-top:14px;text-align:center;font-size:13px;">
+                    <a href="#login" class="muted" id="otp-restart-link">&larr; Use another account</a>
+                </div>
+            `;
+            document.getElementById('otp-restart-link')?.addEventListener('click', (ev) => { ev.preventDefault(); onSwitchMode('login'); });
+            document.getElementById('login-otp-form')?.addEventListener('submit', async (ev) => {
+                ev.preventDefault();
+                const otpErr = document.getElementById('auth-error');
+                const verifyBtn = document.getElementById('otp-verify-btn');
+                otpErr.style.display = 'none';
+                verifyBtn.disabled = true;
+                verifyBtn.textContent = 'Verifying OTP...';
+                try {
+                    const otpFd = new FormData(ev.target);
+                    const vRes = await api.post('/api/v1/auth/verify-otp', {
+                        pendingToken: data.pendingToken,
+                        otp: otpFd.get('otp'),
+                        purpose: 'LOGIN_2FA'
+                    });
+                    api.setSession(vRes.data);
+                    showToast('Signed in successfully', 'success');
+                    onSuccess();
+                } catch (err2) {
+                    otpErr.textContent = err2.message;
+                    otpErr.style.display = 'block';
+                } finally {
+                    verifyBtn.disabled = false;
+                    verifyBtn.textContent = 'Verify & sign in';
+                }
+            });
         } catch (err) {
             errBox.textContent = err.message;
             errBox.style.display = 'block';
-        } finally {
             btn.disabled = false;
             btn.textContent = 'Sign in';
         }
@@ -293,16 +364,18 @@ export async function renderAuthPage(root, { mode = 'login', token = '', onSucce
         btn.textContent = 'Creating workspace...';
         try {
             const fd = new FormData(e.target);
-            await api.post('/api/v1/auth/register', {
+            const emailVal = fd.get('email');
+            const regRes = await api.post('/api/v1/auth/register', {
                 companyName: fd.get('companyName'),
                 industry: fd.get('industry'),
                 currency: fd.get('currency'),
                 fullName: fd.get('fullName'),
                 jobTitle: fd.get('jobTitle'),
-                email: fd.get('email'),
+                email: emailVal,
                 password: fd.get('password')
             });
-            showToast('Workspace created. Please verify your email.', 'success');
+            pendingVerifyState = { email: emailVal, otpPreview: regRes.data?.otpPreview || '' };
+            showToast('Workspace created. Enter the 6-digit OTP sent to your email.', 'success');
             onSwitchMode('verify-pending');
         } catch (err) {
             errBox.textContent = err.message;
@@ -313,12 +386,42 @@ export async function renderAuthPage(root, { mode = 'login', token = '', onSucce
         }
     });
 
+    document.getElementById('register-otp-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const errBox = document.getElementById('auth-error');
+        const btn = document.getElementById('auth-submit-btn');
+        errBox.style.display = 'none';
+        btn.disabled = true;
+        try {
+            const fd = new FormData(e.target);
+            await api.post('/api/v1/auth/verify-otp', {
+                email: fd.get('email'),
+                otp: fd.get('otp'),
+                purpose: 'REGISTER'
+            });
+            pendingVerifyState = { email: '', otpPreview: '' };
+            showToast('Email verified! You can now sign in.', 'success');
+            onSwitchMode('login');
+        } catch (err) {
+            errBox.textContent = err.message;
+            errBox.style.display = 'block';
+        } finally {
+            btn.disabled = false;
+        }
+    });
+
     document.getElementById('resend-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const fd = new FormData(e.target);
+        const regEmailInput = document.querySelector('#register-otp-form input[name="email"]');
+        const targetEmail = (fd.get('email') || regEmailInput?.value || '').trim();
+        if (!targetEmail) {
+            showToast('Enter your work email first', 'error');
+            return;
+        }
         try {
-            const res = await api.post('/api/v1/auth/resend-verification', { email: fd.get('email') });
-            showToast(res.message || 'Verification link sent if account exists.', 'success');
+            const res = await api.post('/api/v1/auth/resend-verification', { email: targetEmail });
+            showToast(res.message || 'Verification code sent if account exists.', 'success');
         } catch (err) {
             showToast(err.message, 'error');
         }

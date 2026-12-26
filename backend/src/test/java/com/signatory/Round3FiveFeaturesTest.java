@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.signatory.contract.ContractRepository;
 import com.signatory.renewal.RenewalReminderLog;
 import com.signatory.renewal.RenewalReminderLogRepository;
+import com.signatory.security.TenantRlsContext;
 import com.signatory.workspace.UserAccount;
 import com.signatory.workspace.UserAccountRepository;
 import org.junit.jupiter.api.Test;
@@ -79,17 +80,7 @@ class Round3FiveFeaturesTest {
         u.setStatus("ACTIVE");
         userRepository.save(u);
 
-        MvcResult login = mockMvc.perform(post("/api/v1/auth/login")
-                        .header("X-Forwarded-For", ip)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "email", email,
-                                "password", "RoundThree!123"
-                        ))))
-                .andExpect(status().isOk())
-                .andReturn();
-
-        JsonNode data = objectMapper.readTree(login.getResponse().getContentAsString()).get("data");
+        JsonNode data = complete2faLogin(email, "RoundThree!123", ip);
         return new TenantUser(
                 data.get("accessToken").asText(),
                 UUID.fromString(data.get("user").get("id").asText()),
@@ -112,16 +103,28 @@ class Round3FiveFeaturesTest {
                         ))))
                 .andExpect(status().isOk());
 
+        return complete2faLogin(email, "MemberPass!123", nextIp()).get("accessToken").asText();
+    }
+
+    private JsonNode complete2faLogin(String email, String password, String ip) throws Exception {
         MvcResult login = mockMvc.perform(post("/api/v1/auth/login")
-                        .header("X-Forwarded-For", nextIp())
+                        .header("X-Forwarded-For", ip)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("email", email, "password", password))))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode s1 = objectMapper.readTree(login.getResponse().getContentAsString()).get("data");
+        MvcResult v = mockMvc.perform(post("/api/v1/auth/verify-otp")
+                        .header("X-Forwarded-For", ip)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
-                                "email", email,
-                                "password", "MemberPass!123"
+                                "pendingToken", s1.get("pendingToken").asText(),
+                                "otp", s1.get("otpPreview").asText(),
+                                "purpose", "LOGIN_2FA"
                         ))))
                 .andExpect(status().isOk())
                 .andReturn();
-        return objectMapper.readTree(login.getResponse().getContentAsString()).get("data").get("accessToken").asText();
+        return objectMapper.readTree(v.getResponse().getContentAsString()).get("data");
     }
 
     @Test
@@ -210,7 +213,8 @@ class Round3FiveFeaturesTest {
                 .andExpect(jsonPath("$.data.currentVersionNumber").value(1))
                 .andReturn();
         String instCtrId = objectMapper.readTree(inst.getResponse().getContentAsString()).get("data").get("id").asText();
-        assertThat(contractRepository.findByIdAndCompanyId(UUID.fromString(instCtrId), companyA.companyId())).isPresent();
+        TenantRlsContext.runInSystemScopeVoid(() ->
+                assertThat(contractRepository.findByIdAndCompanyId(UUID.fromString(instCtrId), companyA.companyId())).isPresent());
 
         // Cross-tenant isolation: Company B cannot view, duplicate, or archive Company A templates
         mockMvc.perform(get("/api/v1/templates/" + tplId)
@@ -316,7 +320,8 @@ class Round3FiveFeaturesTest {
                         .header("Authorization", "Bearer " + companyA.token()))
                 .andExpect(status().isOk());
 
-        List<RenewalReminderLog> logs = reminderLogRepository.findTop100ByCompanyIdOrderBySentAtDesc(companyA.companyId());
+        List<RenewalReminderLog> logs = TenantRlsContext.runInSystemScope(() ->
+                reminderLogRepository.findTop100ByCompanyIdOrderBySentAtDesc(companyA.companyId()));
         assertThat(logs).hasSize(2); // 1 for owner (employee), 1 escalated to Company A Admin
         assertThat(logs.stream().allMatch(l -> l.getEscalationLevel() >= 1 && l.getReminderWindowDays() == 7)).isTrue();
 

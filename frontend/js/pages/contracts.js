@@ -18,7 +18,8 @@ export async function renderContractsPage(container, { session, initialFilters =
         tag: initialFilters.tag || '',
         missingData: Boolean(initialFilters.missingData),
         query: initialFilters.query || '',
-        page: 0,
+        cursorStack: [null],
+        cursorIdx: 0,
         size: 10
     };
 
@@ -28,12 +29,14 @@ export async function renderContractsPage(container, { session, initialFilters =
         if (abortCtrl) abortCtrl.abort();
         abortCtrl = new AbortController();
 
+        const currentCursor = state.cursorStack[state.cursorIdx] || null;
         const params = new URLSearchParams({
-            page: String(state.page),
+            page: String(state.cursorIdx),
             size: String(state.size),
             sortBy: 'updatedAt',
             sortDir: 'desc'
         });
+        if (currentCursor) params.set('cursor', currentCursor);
         if (state.status) params.set('status', state.status);
         if (state.contractType) params.set('contractType', state.contractType);
         if (state.tag) params.set('tag', state.tag);
@@ -103,7 +106,8 @@ export async function renderContractsPage(container, { session, initialFilters =
         ], (item) => {
             state.status = item.filter.status;
             state.missingData = item.filter.missingData;
-            state.page = 0;
+            state.cursorStack = [null];
+            state.cursorIdx = 0;
             load();
         });
 
@@ -214,7 +218,8 @@ export async function renderContractsPage(container, { session, initialFilters =
             btn.addEventListener('click', () => {
                 state.status = btn.dataset.filterStatus || '';
                 state.missingData = btn.dataset.missing === '1';
-                state.page = 0;
+                state.cursorStack = [null];
+                state.cursorIdx = 0;
                 load();
             });
         });
@@ -222,16 +227,25 @@ export async function renderContractsPage(container, { session, initialFilters =
         const searchEl = document.getElementById('ctr-search-input');
         searchEl?.addEventListener('input', debounce((e) => {
             state.query = e.target.value;
-            state.page = 0;
+            state.cursorStack = [null];
+            state.cursorIdx = 0;
             load();
         }, 280));
 
-        document.getElementById('ctr-prev-btn')?.addEventListener('click', () => { state.page = Math.max(0, state.page - 1); load(); });
-        document.getElementById('ctr-next-btn')?.addEventListener('click', () => { state.page += 1; load(); });
+        document.getElementById('ctr-prev-btn')?.addEventListener('click', () => {
+            if (state.cursorIdx > 0) { state.cursorIdx -= 1; load(); }
+        });
+        document.getElementById('ctr-next-btn')?.addEventListener('click', () => {
+            if (page.nextCursor) {
+                state.cursorIdx += 1;
+                state.cursorStack[state.cursorIdx] = page.nextCursor;
+                load();
+            }
+        });
         document.getElementById('ctr-add-btn')?.addEventListener('click', () => openContractFormModal(null, load));
         document.getElementById('ctr-import-btn')?.addEventListener('click', () => openBulkImportModal(load));
-        document.getElementById('ctr-clear-type-btn')?.addEventListener('click', () => { state.contractType = ''; state.page = 0; load(); });
-        document.getElementById('ctr-clear-tag-btn')?.addEventListener('click', () => { state.tag = ''; state.page = 0; load(); });
+        document.getElementById('ctr-clear-type-btn')?.addEventListener('click', () => { state.contractType = ''; state.cursorStack = [null]; state.cursorIdx = 0; load(); });
+        document.getElementById('ctr-clear-tag-btn')?.addEventListener('click', () => { state.tag = ''; state.cursorStack = [null]; state.cursorIdx = 0; load(); });
         document.getElementById('ctr-save-view-btn')?.addEventListener('click', () => {
             openModal({
                 title: 'Save filtered view',
@@ -456,23 +470,23 @@ export async function openContractFormModal(existingContract, onSaved) {
                     summary: fd.get('summary') || null,
                     version: c.version ?? null
                 };
-
+                const idemKey = `ctr-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
                 try {
-                    if (c.id) {
-                        await api.put(`/api/v1/contracts/${c.id}`, payload);
-                        showToast('Contract updated', 'success');
+                if (c.id) {
+                    await api.put(`/api/v1/contracts/${c.id}`, payload);
+                    showToast('Contract updated', 'success');
+                } else {
+                    const file = fd.get('file');
+                    if (file && file.size > 0) {
+                        const mp = new FormData();
+                        mp.append('contract', new Blob([JSON.stringify(payload)], { type: 'application/json' }));
+                        mp.append('file', file);
+                        await api.upload('/api/v1/contracts', mp, { idempotencyKey: idemKey });
                     } else {
-                        const file = fd.get('file');
-                        if (file && file.size > 0) {
-                            const mp = new FormData();
-                            mp.append('contract', new Blob([JSON.stringify(payload)], { type: 'application/json' }));
-                            mp.append('file', file);
-                            await api.upload('/api/v1/contracts', mp);
-                        } else {
-                            await api.post('/api/v1/contracts', payload);
-                        }
-                        showToast('Contract created', 'success');
+                        await api.post('/api/v1/contracts', payload, { idempotencyKey: idemKey });
                     }
+                    showToast('Contract created', 'success');
+                }
                     closeOverlay();
                     if (onSaved) onSaved();
                 } catch (err) {

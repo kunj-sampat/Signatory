@@ -2,14 +2,17 @@ package com.signatory.auth;
 
 import com.signatory.audit.AuditLogService;
 import com.signatory.common.BusinessException;
+import com.signatory.common.RateLimitExceededException;
 import com.signatory.common.ResourceNotFoundException;
 import com.signatory.config.AppProperties;
 import com.signatory.email.EmailService;
 import com.signatory.security.JwtService;
 import com.signatory.security.PasswordPolicy;
 import com.signatory.security.SecurityUtils;
+import com.signatory.security.SystemRlsScope;
 import com.signatory.security.UserPrincipal;
 import com.signatory.workspace.*;
+import io.jsonwebtoken.JwtException;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import jakarta.validation.constraints.Email;
@@ -22,6 +25,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -30,6 +36,9 @@ import java.util.UUID;
 
 @Service
 public class AuthService {
+
+    private static final int OTP_TTL_MINUTES = 5;
+    private static final int MAX_OTP_ATTEMPTS = 5;
 
     @PersistenceContext
     private EntityManager em;
@@ -41,11 +50,14 @@ public class AuthService {
     private final PasswordResetTokenRepository passwordResetTokenRepository;
     private final RefreshTokenRepository refreshTokenRepository;
     private final WorkspaceInvitationRepository invitationRepository;
+    private final OtpCodeRepository otpCodeRepository;
+    private final AuthBruteForceService bruteForceService;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
     private final EmailService emailService;
     private final AuditLogService auditLogService;
     private final AppProperties properties;
+    private final SecureRandom secureRandom = new SecureRandom();
 
     public AuthService(
             CompanyRepository companyRepository,
@@ -55,6 +67,8 @@ public class AuthService {
             PasswordResetTokenRepository passwordResetTokenRepository,
             RefreshTokenRepository refreshTokenRepository,
             WorkspaceInvitationRepository invitationRepository,
+            OtpCodeRepository otpCodeRepository,
+            AuthBruteForceService bruteForceService,
             PasswordEncoder passwordEncoder,
             JwtService jwtService,
             EmailService emailService,
@@ -68,6 +82,8 @@ public class AuthService {
         this.passwordResetTokenRepository = passwordResetTokenRepository;
         this.refreshTokenRepository = refreshTokenRepository;
         this.invitationRepository = invitationRepository;
+        this.otpCodeRepository = otpCodeRepository;
+        this.bruteForceService = bruteForceService;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
         this.emailService = emailService;
@@ -75,6 +91,7 @@ public class AuthService {
         this.properties = properties;
     }
 
+    @SystemRlsScope
     @Transactional
     public RegisterResponse register(RegisterRequest req) {
         PasswordPolicy.validate(req.password());
@@ -104,21 +121,25 @@ public class AuthService {
         seedDefaultSavedViews(company.getId(), user.getId());
 
         String rawToken = createVerificationToken(user.getId());
-        emailService.sendRegistrationVerification(user.getEmail(), user.getFullName(), company.getName(), rawToken);
+        String rawOtp = createOtpCode(user.getId(), email, "REGISTER");
+        emailService.sendRegistrationVerificationWithOtp(user.getEmail(), user.getFullName(), company.getName(), rawToken, rawOtp, OTP_TTL_MINUTES);
 
         auditLogService.record(company.getId(), user.getId(), user.getEmail(), user.getFullName(),
                 "WORKSPACE_REGISTERED", "COMPANY", company.getId(), company.getName(),
                 Map.of("adminEmail", user.getEmail()));
 
+        String previewOtp = (!properties.mail().enabled() && properties.demo().seedEnabled()) ? rawOtp : null;
         return new RegisterResponse(
                 user.getId(),
                 company.getId(),
                 user.getEmail(),
                 company.getName(),
-                true
+                true,
+                previewOtp
         );
     }
 
+    @SystemRlsScope
     @Transactional
     public void verifyEmail(String rawToken) {
         if (rawToken == null || rawToken.isBlank()) {
@@ -151,6 +172,7 @@ public class AuthService {
                 "EMAIL_VERIFIED", "USER", user.getId(), user.getEmail(), Map.of());
     }
 
+    @SystemRlsScope
     @Transactional
     public void resendVerification(String emailInput) {
         if (emailInput == null || emailInput.isBlank()) {
@@ -160,31 +182,32 @@ public class AuthService {
             if (!user.isEmailVerified()) {
                 verificationTokenRepository.deleteByUserId(user.getId());
                 String rawToken = createVerificationToken(user.getId());
+                String rawOtp = createOtpCode(user.getId(), user.getEmail(), "REGISTER");
                 Company company = companyRepository.findById(user.getCompanyId()).orElse(null);
                 String companyName = company != null ? company.getName() : "Signatory";
-                emailService.sendRegistrationVerification(user.getEmail(), user.getFullName(), companyName, rawToken);
+                emailService.sendRegistrationVerificationWithOtp(user.getEmail(), user.getFullName(), companyName, rawToken, rawOtp, OTP_TTL_MINUTES);
             }
         });
     }
 
-    @Transactional(noRollbackFor = BusinessException.class)
-    public AuthResponse login(LoginRequest req) {
+    /**
+     * Step 1 of 2FA Login: validates password + checks 5-attempt/15-min IP+Email brute-force limit,
+     * sends single-use hashed 6-digit Email OTP (5-min expiry), and issues short-lived pendingToken.
+     */
+    @SystemRlsScope
+    @Transactional(noRollbackFor = {BusinessException.class, RateLimitExceededException.class})
+    public LoginChallengeResponse login(LoginRequest req) {
         String email = req.email().trim().toLowerCase();
-        UserAccount user = userRepository.findByEmailIgnoreCase(email)
-                .orElseThrow(() -> new BusinessException("Invalid email or password.", HttpStatus.UNAUTHORIZED));
+        ClientContext ctx = resolveClientContext();
+        bruteForceService.checkAllowed(ctx.ip(), email);
 
-        Instant now = Instant.now();
-        if (user.getLockedUntil() != null && user.getLockedUntil().isAfter(now)) {
-            throw new BusinessException("Account temporarily locked due to multiple failed login attempts. Try again later.", HttpStatus.LOCKED);
-        }
-
-        if (!passwordEncoder.matches(req.password(), user.getPasswordHash())) {
-            int attempts = user.getFailedLoginAttempts() + 1;
-            user.setFailedLoginAttempts(attempts);
-            if (attempts >= properties.security().maxFailedLoginAttempts()) {
-                user.setLockedUntil(now.plus(properties.security().lockoutMinutes(), ChronoUnit.MINUTES));
+        UserAccount user = userRepository.findByEmailIgnoreCase(email).orElse(null);
+        if (user == null || !passwordEncoder.matches(req.password(), user.getPasswordHash())) {
+            bruteForceService.recordFailure(ctx.ip(), email);
+            if (user != null) {
+                user.setFailedLoginAttempts(user.getFailedLoginAttempts() + 1);
+                userRepository.save(user);
             }
-            userRepository.save(user);
             throw new BusinessException("Invalid email or password.", HttpStatus.UNAUTHORIZED);
         }
 
@@ -195,18 +218,126 @@ public class AuthService {
             throw new BusinessException("Your account has been suspended by a workspace administrator.", HttpStatus.FORBIDDEN);
         }
 
+        String rawOtp = createOtpCode(user.getId(), user.getEmail(), "LOGIN_2FA");
+        emailService.sendOtpEmail(user.getEmail(), user.getFullName(), rawOtp, "Signatory workspace login", OTP_TTL_MINUTES);
+
+        UserPrincipal pendingPrincipal = new UserPrincipal(
+                user.getId(), user.getCompanyId(), user.getEmail(), user.getFullName(), user.getRole()
+        );
+        String pendingToken = jwtService.generatePending2faToken(pendingPrincipal);
+        String previewOtp = (!properties.mail().enabled() && properties.demo().seedEnabled()) ? rawOtp : null;
+
+        return new LoginChallengeResponse(true, pendingToken, user.getEmail(), OTP_TTL_MINUTES * 60L, previewOtp);
+    }
+
+    /**
+     * Step 2 of Registration / Login 2FA: verifies hashed single-use 6-digit OTP under brute-force guard,
+     * marks OTP used=true immediately, resets failure counters, and activates account or issues full JWTs.
+     */
+    @SystemRlsScope
+    @Transactional(noRollbackFor = {BusinessException.class, RateLimitExceededException.class})
+    public AuthResponse verifyOtp(VerifyOtpRequest req) {
+        ClientContext ctx = resolveClientContext();
+        String purpose = "REGISTER".equalsIgnoreCase(req.purpose()) ? "REGISTER" : "LOGIN_2FA";
+
+        String targetEmail;
+        UUID expectedUserId = null;
+        if ("LOGIN_2FA".equals(purpose)) {
+            if (req.pendingToken() == null || req.pendingToken().isBlank()) {
+                throw new BusinessException("Pending 2FA session token is required.", HttpStatus.BAD_REQUEST);
+            }
+            UserPrincipal pending;
+            try {
+                pending = jwtService.parsePending2faToken(req.pendingToken().trim());
+            } catch (JwtException | IllegalArgumentException ex) {
+                throw new BusinessException("Your 2FA verification session has expired. Please sign in again.", HttpStatus.UNAUTHORIZED);
+            }
+            targetEmail = pending.email().trim().toLowerCase();
+            expectedUserId = pending.userId();
+        } else {
+            if (req.email() == null || req.email().isBlank()) {
+                throw new BusinessException("Email is required for registration OTP verification.", HttpStatus.BAD_REQUEST);
+            }
+            targetEmail = req.email().trim().toLowerCase();
+        }
+
+        bruteForceService.checkAllowed(ctx.ip(), targetEmail);
+
+        OtpCode otp = otpCodeRepository.findTopByEmailIgnoreCaseAndPurposeOrderByCreatedAtDesc(targetEmail, purpose)
+                .orElse(null);
+
+        Instant now = Instant.now();
+        if (otp == null) {
+            bruteForceService.recordFailure(ctx.ip(), targetEmail);
+            throw new BusinessException("No active verification code found. Please request a new code.", HttpStatus.BAD_REQUEST);
+        }
+        if (otp.isUsed()) {
+            bruteForceService.recordFailure(ctx.ip(), targetEmail);
+            throw new BusinessException("This verification code has already been used.", HttpStatus.BAD_REQUEST);
+        }
+        if (otp.getExpiresAt().isBefore(now)) {
+            bruteForceService.recordFailure(ctx.ip(), targetEmail);
+            throw new BusinessException("This verification code has expired. Please request a new one.", HttpStatus.BAD_REQUEST);
+        }
+        if (otp.getAttempts() >= MAX_OTP_ATTEMPTS) {
+            otp.setUsed(true);
+            otpCodeRepository.save(otp);
+            bruteForceService.recordFailure(ctx.ip(), targetEmail);
+            throw new BusinessException("Maximum OTP attempts exceeded. Please request a new code.", HttpStatus.BAD_REQUEST);
+        }
+
+        otp.setAttempts(otp.getAttempts() + 1);
+        String providedHash = JwtService.sha256Hex(req.otp().trim());
+        boolean matches = MessageDigest.isEqual(
+                otp.getOtpHash().getBytes(StandardCharsets.UTF_8),
+                providedHash.getBytes(StandardCharsets.UTF_8)
+        );
+
+        if (!matches) {
+            if (otp.getAttempts() >= MAX_OTP_ATTEMPTS) {
+                otp.setUsed(true);
+            }
+            otpCodeRepository.save(otp);
+            bruteForceService.recordFailure(ctx.ip(), targetEmail);
+            throw new BusinessException("Invalid 6-digit verification code.", HttpStatus.UNAUTHORIZED);
+        }
+
+        otp.setUsed(true);
+        otpCodeRepository.save(otp);
+        bruteForceService.reset(ctx.ip(), targetEmail);
+
+        UserAccount user = expectedUserId != null
+                ? userRepository.findById(expectedUserId).orElseThrow(() -> new ResourceNotFoundException("Account not found."))
+                : userRepository.findByEmailIgnoreCase(targetEmail).orElseThrow(() -> new ResourceNotFoundException("Account not found."));
+
+        Company company = companyRepository.findById(user.getCompanyId())
+                .orElseThrow(() -> new ResourceNotFoundException("Company workspace not found."));
+
+        if ("REGISTER".equals(purpose)) {
+            if (!user.isEmailVerified()) {
+                user.setEmailVerified(true);
+                user.setEmailVerifiedAt(now);
+                user.setStatus("ACTIVE");
+                userRepository.save(user);
+                auditLogService.record(user.getCompanyId(), user.getId(), user.getEmail(), user.getFullName(),
+                        "EMAIL_VERIFIED_OTP", "USER", user.getId(), user.getEmail(), Map.of());
+            }
+            return new AuthResponse(
+                    null,
+                    null,
+                    new AuthUserInfo(user.getId(), user.getCompanyId(), user.getEmail(), user.getFullName(), user.getJobTitle(), user.getRole()),
+                    new AuthCompanyInfo(company.getId(), company.getName(), company.getSlug(), company.getDefaultCurrency(), company.getDefaultNoticeDays())
+            );
+        }
+
         user.setFailedLoginAttempts(0);
         user.setLockedUntil(null);
         user.setLastLoginAt(now);
         userRepository.save(user);
 
-        Company company = companyRepository.findById(user.getCompanyId())
-                .orElseThrow(() -> new ResourceNotFoundException("Company workspace not found."));
-
         AuthTokens tokens = issueTokens(user);
-
         auditLogService.record(user.getCompanyId(), user.getId(), user.getEmail(), user.getFullName(),
-                "USER_LOGIN", "USER", user.getId(), user.getEmail(), Map.of());
+                "USER_LOGIN", "USER", user.getId(), user.getEmail(), Map.of("mfa", "EMAIL_OTP"));
 
         return new AuthResponse(
                 tokens.accessToken(),
@@ -216,6 +347,7 @@ public class AuthService {
         );
     }
 
+    @SystemRlsScope
     @Transactional(noRollbackFor = BusinessException.class)
     public AuthResponse refresh(RefreshRequest req) {
         String hash = JwtService.sha256Hex(req.refreshToken().trim());
@@ -260,6 +392,7 @@ public class AuthService {
         );
     }
 
+    @SystemRlsScope
     @Transactional
     public void logout(LogoutRequest req) {
         if (req != null && req.refreshToken() != null && !req.refreshToken().isBlank()) {
@@ -289,6 +422,7 @@ public class AuthService {
         );
     }
 
+    @SystemRlsScope
     @Transactional
     public void forgotPassword(String emailInput) {
         if (emailInput == null || emailInput.isBlank()) {
@@ -313,6 +447,7 @@ public class AuthService {
         });
     }
 
+    @SystemRlsScope
     @Transactional
     public void resetPassword(ResetPasswordRequest req) {
         PasswordPolicy.validate(req.newPassword());
@@ -384,6 +519,7 @@ public class AuthService {
         return new InvitationPreviewResponse(company.getName(), inv.getEmail(), inv.getFullName(), inv.getJobTitle(), inv.getRole());
     }
 
+    @SystemRlsScope
     @Transactional
     public AuthResponse acceptInvitation(AcceptInvitationRequest req) {
         PasswordPolicy.validate(req.password());
@@ -630,6 +766,21 @@ public class AuthService {
         return raw;
     }
 
+    private String createOtpCode(UUID userId, String email, String purpose) {
+        otpCodeRepository.invalidateActiveOtps(email, purpose);
+        String rawOtp = String.format("%06d", secureRandom.nextInt(1_000_000));
+        OtpCode code = new OtpCode();
+        code.setUserId(userId);
+        code.setEmail(email.trim().toLowerCase());
+        code.setOtpHash(JwtService.sha256Hex(rawOtp));
+        code.setPurpose(purpose);
+        code.setExpiresAt(Instant.now().plus(OTP_TTL_MINUTES, ChronoUnit.MINUTES));
+        code.setUsed(false);
+        code.setAttempts(0);
+        otpCodeRepository.save(code);
+        return rawOtp;
+    }
+
     private String generateUniqueSlug(String companyName) {
         String base = companyName.toLowerCase()
                 .replaceAll("[^a-z0-9]+", "-")
@@ -689,12 +840,28 @@ public class AuthService {
             UUID companyId,
             String email,
             String companyName,
-            boolean verificationRequired
+            boolean verificationRequired,
+            String otpPreview
     ) {}
 
     public record LoginRequest(
             @NotBlank @Email String email,
             @NotBlank String password
+    ) {}
+
+    public record LoginChallengeResponse(
+            boolean requires2fa,
+            String pendingToken,
+            String email,
+            long expiresInSeconds,
+            String otpPreview
+    ) {}
+
+    public record VerifyOtpRequest(
+            @NotBlank String otp,
+            String pendingToken,
+            @Email String email,
+            String purpose
     ) {}
 
     public record VerifyEmailRequest(@NotBlank String token) {}

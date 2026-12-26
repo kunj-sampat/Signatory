@@ -2,13 +2,16 @@ package com.signatory.contract;
 
 import com.signatory.common.ApiResponse;
 import com.signatory.common.DownloadHeaderUtil;
+import com.signatory.security.JwtService;
 import jakarta.validation.Valid;
 import org.springframework.core.io.Resource;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
@@ -47,12 +50,13 @@ public class ContractController {
             @RequestParam(required = false) String query,
             @RequestParam(defaultValue = "updatedAt") String sortBy,
             @RequestParam(defaultValue = "desc") String sortDir,
+            @RequestParam(required = false) String cursor,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size
     ) {
         return ApiResponse.ok(contractService.list(
                 status, contractType, counterpartyId, ownerId,
-                includeArchived, missingData, tag, query, sortBy, sortDir, page, size
+                includeArchived, missingData, tag, query, sortBy, sortDir, cursor, page, size
         ));
     }
 
@@ -72,8 +76,19 @@ public class ContractController {
     }
 
     @GetMapping("/{id}")
-    public ApiResponse<ContractService.ContractDetailDto> get(@PathVariable UUID id) {
-        return ApiResponse.ok(contractService.get(id));
+    public ResponseEntity<ApiResponse<ContractService.ContractDetailDto>> get(@PathVariable UUID id, WebRequest request) {
+        var dto = contractService.get(id);
+        String etag = "\"" + JwtService.sha256Hex(dto.id() + ":" + dto.version() + ":" + dto.updatedAt()) + "\"";
+        if (request.checkNotModified(etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(CacheControl.noCache().cachePrivate())
+                    .eTag(etag)
+                    .build();
+        }
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noCache().cachePrivate())
+                .eTag(etag)
+                .body(ApiResponse.ok(dto));
     }
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)

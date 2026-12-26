@@ -38,11 +38,12 @@ public class AuditLogController {
             @RequestParam(required = false) String query,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant fromDate,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant toDate,
+            @RequestParam(required = false) String cursor,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size
     ) {
         SecurityUtils.requireAnyRole("ADMIN", "LEGAL_MANAGER", "APPROVER", "EMPLOYEE");
-        return ApiResponse.ok(auditLogService.list(entityType, entityId, actorId, action, query, fromDate, toDate, page, size));
+        return ApiResponse.ok(auditLogService.list(entityType, entityId, actorId, action, query, fromDate, toDate, cursor, page, size));
     }
 
     @GetMapping("/verify")

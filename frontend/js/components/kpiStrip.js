@@ -40,7 +40,7 @@ export function renderKpiStrip(items, onClick) {
     return {
         html,
         bind(container) {
-            if (!onClick) return;
+            if (!container || !onClick) return;
             container.querySelectorAll('.kpi-card[data-kpi-idx]').forEach(el => {
                 el.addEventListener('click', () => {
                     const item = items[Number(el.dataset.kpiIdx)];

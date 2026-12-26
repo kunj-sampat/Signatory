@@ -5,6 +5,7 @@ import com.signatory.common.WorkspaceCacheService;
 import com.signatory.security.SecurityUtils;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -27,9 +28,12 @@ public class AnalyticsService {
     }
 
     @Transactional(readOnly = true)
+    @Cacheable(
+            cacheNames = "analyticsReports",
+            key = "T(com.signatory.security.SecurityUtils).currentCompanyId().toString() + ':analytics'"
+    )
     public AnalyticsResponse getReport() {
-        UUID companyId = SecurityUtils.currentCompanyId();
-        return cacheService.getOrCompute(companyId, "analytics", CACHE_TTL_MS, () -> computeReport(companyId));
+        return computeReport(SecurityUtils.currentCompanyId());
     }
 
     @SuppressWarnings("unchecked")
@@ -243,10 +247,14 @@ public class AnalyticsService {
 
     /** Computes enterprise risk posture across expiring renewals, overdue obligations, pending signatures, approvals, and high-risk clauses. */
     @Transactional(readOnly = true)
+    @Cacheable(
+            cacheNames = "riskDashboard",
+            key = "T(com.signatory.security.SecurityUtils).currentCompanyId().toString() + ':risk_dashboard'"
+    )
     @SuppressWarnings("unchecked")
     public RiskDashboardDto getRiskDashboard() {
         UUID companyId = SecurityUtils.currentCompanyId();
-        return cacheService.getOrCompute(companyId, "risk_dashboard", CACHE_TTL_MS, () -> {
+        {
             List<Object[]> expRows = em.createNativeQuery("""
                     SELECT c.id, c.contract_number, c.title, COALESCE(cp.name, 'Unassigned'),
                            COALESCE(c.renewal_date, c.expiry_date) AS target_date,
@@ -371,7 +379,7 @@ public class AnalyticsService {
                     pendingSignatures,
                     flaggedClauses
             );
-        });
+        }
     }
 
     public record RiskContractItem(UUID id, String contractNumber, String title, String counterpartyName, String targetDate, BigDecimal contractValue, String currency, String renewalType) {}

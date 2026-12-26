@@ -1,13 +1,15 @@
 package com.signatory.audit;
 
 import com.signatory.common.CsvUtils;
+import com.signatory.common.CursorUtils;
 import com.signatory.common.PageResponse;
 import com.signatory.security.JwtService;
 import com.signatory.security.SecurityUtils;
 import com.signatory.security.UserPrincipal;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+import jakarta.persistence.TypedQuery;
 import jakarta.persistence.criteria.Predicate;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -27,6 +29,9 @@ import java.util.concurrent.ConcurrentHashMap;
 public class AuditLogService {
 
     private static final String GENESIS_HASH = "0000000000000000000000000000000000000000000000000000000000000000";
+
+    @PersistenceContext
+    private EntityManager em;
 
     private final AuditLogRepository auditLogRepository;
     private final ConcurrentHashMap<UUID, Object> companyChainLocks = new ConcurrentHashMap<>();
@@ -92,11 +97,29 @@ public class AuditLogService {
             int page,
             int size
     ) {
+        return list(entityType, entityId, actorId, action, queryText, fromDate, toDate, null, page, size);
+    }
+
+    /** Keyset cursor pagination on audit_logs using (created_at, id) < (:cursorTs, :cursorId) — zero OFFSET. */
+    @Transactional(readOnly = true)
+    public PageResponse<AuditLogResponse> list(
+            String entityType,
+            UUID entityId,
+            UUID actorId,
+            String action,
+            String queryText,
+            Instant fromDate,
+            Instant toDate,
+            String cursor,
+            int page,
+            int size
+    ) {
         UserPrincipal current = SecurityUtils.currentUser();
         UUID effectiveActorFilter = "EMPLOYEE".equals(current.role()) ? current.userId() : actorId;
         int safeSize = Math.min(Math.max(size, 1), 100);
+        CursorUtils.CursorPoint cp = CursorUtils.decode(cursor);
 
-        Specification<AuditLog> spec = (root, query, cb) -> {
+        Specification<AuditLog> baseSpec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             predicates.add(cb.equal(root.get("companyId"), current.companyId()));
             if (blankToNull(entityType) != null) {
@@ -130,11 +153,39 @@ public class AuditLogService {
             return cb.and(predicates.toArray(Predicate[]::new));
         };
 
-        var result = auditLogRepository.findAll(
-                spec,
-                PageRequest.of(Math.max(page, 0), safeSize, Sort.by(Sort.Direction.DESC, "createdAt"))
-        ).map(AuditLogResponse::from);
-        return PageResponse.from(result);
+        long totalElements = auditLogRepository.count(baseSpec);
+
+        var cb = em.getCriteriaBuilder();
+        var cq = cb.createQuery(AuditLog.class);
+        var root = cq.from(AuditLog.class);
+        List<Predicate> preds = new ArrayList<>();
+        preds.add(baseSpec.toPredicate(root, cq, cb));
+        if (cp != null) {
+            preds.add(cb.lessThanOrEqualTo(root.get("createdAt"), cp.timestamp()));
+            preds.add(cb.or(
+                    cb.lessThan(root.get("createdAt"), cp.timestamp()),
+                    cb.and(
+                            cb.equal(root.get("createdAt"), cp.timestamp()),
+                            cb.lessThan(root.get("id"), cp.id())
+                    )
+            ));
+        }
+        cq.where(preds.toArray(Predicate[]::new));
+        cq.orderBy(cb.desc(root.get("createdAt")), cb.desc(root.get("id")));
+
+        TypedQuery<AuditLog> tq = em.createQuery(cq);
+        if (cp == null && page > 0) {
+            tq.setFirstResult(page * safeSize);
+        }
+        tq.setMaxResults(safeSize + 1);
+
+        List<AuditLogResponse> fetched = tq.getResultList().stream().map(AuditLogResponse::from).toList();
+        boolean hasNext = fetched.size() > safeSize;
+        List<AuditLogResponse> items = hasNext ? fetched.subList(0, safeSize) : fetched;
+        String nextCursor = hasNext && !items.isEmpty()
+                ? CursorUtils.encode(items.get(items.size() - 1).createdAt(), items.get(items.size() - 1).id())
+                : null;
+        return PageResponse.cursor(items, page, safeSize, totalElements, hasNext, cp != null || page > 0, nextCursor);
     }
 
     @Transactional(readOnly = true)
